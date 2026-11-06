@@ -25,7 +25,8 @@ def _category_to_model(category: Category) -> CategoryModel:
     """Map a domain ``Category`` to a persistence ``CategoryModel``."""
     return CategoryModel(
         id=category.id,
-        slug=category.name.lower().replace(" ", "-"),
+        slug=category.slug or category.name.lower().replace(" ", "-"),
+        parent_id=category.parent_id,
         name=category.name,
         description=category.description,
         created_at=category.created_at,
@@ -43,6 +44,8 @@ def _category_to_entity(model: CategoryModel) -> Category:
         id=model.id,
         name=model.name,
         description=model.description,
+        slug=model.slug,
+        parent_id=model.parent_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
         deleted_at=model.deleted_at,

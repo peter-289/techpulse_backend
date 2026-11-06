@@ -7,10 +7,13 @@ from pathlib import Path
 from typing import Sequence
 from uuid import UUID, uuid4
 
-from app.modules.software_management.domain.ports.unit_of_work import SoftwareManagementUnitOfWork
 from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
-from app.modules.software_management.application.services.category_service import CategoryService
-from app.modules.software_management.application.services.download_service import DownloadService
+from app.modules.software_management.application.services.category_service import (
+    CategoryService,
+)
+from app.modules.software_management.application.services.download_service import (
+    DownloadService,
+)
 from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.domain.entities.software import Software
 from app.modules.software_management.domain.entities.version import Version
@@ -22,11 +25,24 @@ from app.modules.software_management.domain.exceptions import (
     SoftwareNotFoundError,
 )
 from app.modules.software_management.domain.ports.artifact_stager import ArtifactUpload
-from app.modules.software_management.domain.ports.download_signer import SignedDownloadUrl
-from app.modules.software_management.domain.ports.event_publisher import DomainEventPublisher
-from app.modules.software_management.domain.ports.malware_scanner import MalwareScanner, ScanResult
+from app.modules.software_management.domain.ports.download_signer import (
+    SignedDownloadUrl,
+)
+from app.modules.software_management.domain.ports.event_publisher import (
+    DomainEventPublisher,
+)
+from app.modules.software_management.domain.ports.malware_scanner import (
+    MalwareScanner,
+    ScanResult,
+)
 from app.modules.software_management.domain.ports.storage import Storage
-from app.modules.software_management.domain.value_objects import OwnedSoftwareCard, SemVer
+from app.modules.software_management.domain.ports.unit_of_work import (
+    SoftwareManagementUnitOfWork,
+)
+from app.modules.software_management.domain.value_objects import (
+    OwnedSoftwareCard,
+    SemVer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +107,7 @@ class SoftwareService:
                 limit=limit,
                 offset=offset,
             )
+
 
     async def list_all(self, *, limit: int = 100, offset: int = 0) -> list[Software]:
         """List every package on the platform, as aggregates.

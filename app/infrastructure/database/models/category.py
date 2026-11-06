@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -28,6 +28,7 @@ class CategoryModel(Base):
 
     id: Mapped[PGUUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     slug: Mapped[str | None] = mapped_column(String(50), unique=True, index=True)  # "dev-tools"
+    parent_id: Mapped[PGUUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("categories.id", ondelete="SET NULL"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)     # "Developer Tools"
     description: Mapped[str | None] = mapped_column(String(500))
     icon: Mapped[str | None] = mapped_column(String(100))  # Lucide icon name or URL
@@ -43,3 +44,5 @@ class CategoryModel(Base):
         back_populates="category",
         lazy="selectin",
     )
+    parent: Mapped["CategoryModel | None"] = relationship(remote_side=[id], back_populates="children")
+    children: Mapped[list["CategoryModel"]] = relationship(back_populates="parent")

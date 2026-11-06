@@ -15,6 +15,8 @@ class CategoryCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=500)
+    slug: str | None = Field(default=None, min_length=1, max_length=50)
+    parent_id: UUID | None = None
 
 
 class CategoryUpdate(BaseModel):
@@ -22,6 +24,12 @@ class CategoryUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=500)
+    slug: str | None = Field(default=None, min_length=1, max_length=50)
+    parent_id: UUID | None = None
+
+
+class BulkCategoryCreate(BaseModel):
+    categories: list[CategoryCreate] = Field(min_length=1, max_length=100)
 
 
 class CategoryResponse(BaseModel):
@@ -30,6 +38,8 @@ class CategoryResponse(BaseModel):
     id: UUID
     name: str
     description: str | None
+    slug: str | None
+    parent_id: UUID | None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None
@@ -44,6 +54,8 @@ class CategoryResponse(BaseModel):
             id=category.id,
             name=category.name,
             description=category.description,
+            slug=category.slug,
+            parent_id=category.parent_id,
             created_at=category.created_at,
             updated_at=category.updated_at,
             deleted_at=category.deleted_at,

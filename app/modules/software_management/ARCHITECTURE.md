@@ -142,8 +142,8 @@ and `app/infrastructure/external_apis/scanner_service/malware_scanner.py`. Only
 namespace packages, and every other subpackage has one. The practical consequence
 is that `pkgutil.walk_packages(app.__path__)` walks straight past both, so any
 tooling built on it silently sees half this context. A whole-codebase audit in
-Phase 9a reported "clean" for exactly this reason. The guard test for this
-document walks the filesystem for the same reason.
+  Phase 9a reported "clean" for exactly this reason. The guard test for this
+  document walks the filesystem for the same reason.
 
 ---
 

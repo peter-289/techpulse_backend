@@ -19,6 +19,7 @@ from app.modules.software_management.schema.category_schema import (
     CategoryPage,
     CategoryResponse,
     CategoryUpdate,
+    BulkCategoryCreate,
 )
 from app.modules.software_management.application.services.category_service import (
     CategoryService,
@@ -49,9 +50,20 @@ async def create_category(
 ) -> CategoryResponse:
     """Create a category. Admins only."""
     logger.info("Category create requested by admin=%s", admin.user_id)
-    category = await service.create(name=payload.name, description=payload.description)
+    category = await service.create(name=payload.name, description=payload.description, slug=payload.slug, parent_id=payload.parent_id)
     logger.info("Category created: id=%s admin=%s", category.id, admin.user_id)
     return CategoryResponse.from_domain(category)
+
+
+@router.post('/bulk', response_model=list[CategoryResponse], status_code=status.HTTP_201_CREATED)
+async def create_categories_bulk(
+    payload: BulkCategoryCreate,
+    service: CategoryService = Depends(get_category_service),
+    admin: CurrentUser = Depends(require_role(RoleEnum.ADMIN)),
+) -> list[CategoryResponse]:
+    categories = await service.create_bulk([item.model_dump() for item in payload.categories])
+    logger.info('Bulk categories created: count=%s admin=%s', len(categories), admin.user_id)
+    return [CategoryResponse.from_domain(category) for category in categories]
 
 
 @router.get("", response_model=CategoryPage[CategoryResponse])
@@ -110,6 +122,8 @@ async def update_category(
         category = await service.update_description(
             category_id=category_id, description=payload.description
         )
+    if payload.slug is not None or payload.parent_id is not None:
+        category = await service.update_metadata(category_id=category_id, slug=payload.slug, parent_id=payload.parent_id)
     logger.info("Category updated: id=%s admin=%s", category_id, admin.user_id)
     return CategoryResponse.from_domain(category)
 

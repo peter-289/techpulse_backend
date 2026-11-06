@@ -35,6 +35,8 @@ class Category:
     id: UUID
     name: str
     description: str | None = None
+    slug: str | None = None
+    parent_id: UUID | None = None
 
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
@@ -52,6 +54,8 @@ class Category:
         *,
         name: str,
         description: str | None = None,
+        slug: str | None = None,
+        parent_id: UUID | None = None,
     ) -> "Category":
         """Create a new category with normalized fields."""
         normalized_name = _normalize_name(name)
@@ -60,6 +64,8 @@ class Category:
             id=uuid4(),
             name=normalized_name,
             description=normalized_description,
+            slug=slug,
+            parent_id=parent_id,
         )
 
     # ─── Invariants ───
@@ -79,6 +85,18 @@ class Category:
         """Update or clear the category description."""
         self._ensure_modifiable()
         self.description = description.strip() if description else None
+        self._touch()
+
+    def update_slug(self, slug: str) -> None:
+        self._ensure_modifiable()
+        self.slug = slug
+        self._touch()
+
+    def update_parent(self, parent_id: UUID | None) -> None:
+        self._ensure_modifiable()
+        if parent_id == self.id:
+            raise ValueError('A category cannot be its own parent.')
+        self.parent_id = parent_id
         self._touch()
 
     def mark_deleted(self, *, marked_at: datetime | None = None) -> None:

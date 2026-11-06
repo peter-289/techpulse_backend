@@ -33,9 +33,11 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Path as ApiPath
 
 from app.modules.security.application.services.audit_service import AuditService
+from app.modules.security.application.services.admin_overview_service import build_admin_overview
 from app.modules.security.dependencies import (
     CurrentUser,
     get_audit_service,
@@ -45,8 +47,33 @@ from app.modules.security.dependencies import (
 from app.modules.security.domain.exceptions import AlertAlreadyAcknowledgedError
 from app.modules.security.domain.ports.log_tail import LogTail
 from app.modules.shared.enums import RoleEnum
+from app.modules.shared.dependencies import get_db, get_redis
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Admin"])
+
+
+@router.get('/overview', status_code=200)
+async def admin_overview(
+    days: int = Query(30, ge=1, le=365),
+    session: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis),
+    _admin: CurrentUser = Depends(require_role(RoleEnum.ADMIN)),
+):
+    result = await build_admin_overview(session, days=days)
+    redis_ok = False
+    if redis is not None:
+        try:
+            redis_ok = bool(await redis.ping())
+        except Exception:
+            redis_ok = False
+    result['health'] = {
+        'application': {'status': 'healthy'},
+        'database': {'status': 'healthy'},
+        'redis': {'status': 'healthy' if redis_ok else 'unavailable'},
+        'scanner': {'status': 'configured'},
+        'worker': {'status': 'unsupported'},
+    }
+    return result
 
 #: The event types `/cookie-activity` is defined as tracking: the two consent
 #: decisions and the client's own activity reports. Spelled out as a constant

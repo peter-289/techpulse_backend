@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from uuid import UUID
+import re
 
 import logging
 
@@ -36,6 +37,8 @@ class CategoryService:
         *,
         name: str,
         description: str | None,
+        slug: str | None = None,
+        parent_id: UUID | None = None,
     ) -> Category:
         """Create a new category.
 
@@ -56,11 +59,31 @@ class CategoryService:
                 logger.warning("Duplicate category creation attempted: name=%s", name)
                 raise DuplicateCategoryError(f"A category named '{name}' already exists.")
 
-        category = Category.create(name=name, description=description)
+        normalized_slug = re.sub(r'[^a-z0-9]+', '-', (slug or name).strip().lower()).strip('-')
+        category = Category.create(name=name, description=description, slug=normalized_slug, parent_id=parent_id)
         async with self._uow:
             saved = await self._repo.save(category)
             logger.info("Category created: id=%s admin_actor=service", saved.id)
             return saved
+
+    async def create_bulk(self, categories: list[dict]) -> list[Category]:
+        """Validate and persist a batch atomically within one UoW."""
+        prepared: list[Category] = []
+        names: set[str] = set()
+        slugs: set[str] = set()
+        for payload in categories:
+            name = " ".join(str(payload['name']).strip().split())
+            slug = re.sub(r'[^a-z0-9]+', '-', str(payload.get('slug') or name).lower()).strip('-')
+            if not name or not slug or name.lower() in names or slug in slugs:
+                raise DuplicateCategoryError('Duplicate category name or slug in request.')
+            names.add(name.lower()); slugs.add(slug)
+            prepared.append(Category.create(name=name, description=payload.get('description'), slug=slug, parent_id=payload.get('parent_id')))
+        async with self._uow:
+            for category in prepared:
+                if await self._repo.exists(category.name):
+                    raise DuplicateCategoryError(f"A category named '{category.name}' already exists.")
+                await self._repo.save(category)
+        return prepared
 
     async def rename(
         self,
@@ -112,6 +135,22 @@ class CategoryService:
             await self._repo.save(category)
             logger.info("Category description updated: id=%s", category_id)
             return category
+
+    async def update_metadata(self, *, category_id: UUID, slug: str | None, parent_id: UUID | None) -> Category:
+        async with self._uow.read_only():
+            category = await self._repo.get(category_id)
+            if category is None:
+                raise CategoryNotFoundError(f"Category {category_id} not found.")
+        if parent_id == category_id:
+            raise ValueError('A category cannot be its own parent.')
+        if slug is not None:
+            normalized_slug = re.sub(r'[^a-z0-9]+', '-', slug.strip().lower()).strip('-')
+            if not normalized_slug:
+                raise DuplicateCategoryError('Category slug is required.')
+            category.update_slug(normalized_slug)
+        category.update_parent(parent_id)
+        async with self._uow:
+            return await self._repo.save(category)
 
     async def delete(self, category_id: UUID) -> None:
         """Soft-delete a category.
