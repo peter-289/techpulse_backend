@@ -1,23 +1,27 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
 import hashlib
-import secrets
 import logging
+import secrets
+from datetime import UTC, datetime, timedelta
 
-from app.modules.user.application.services.rules import validate_password_strength
+from app.core.config import settings
+from app.exceptions.exceptions import DomainError, NotFoundError, UnauthorizedError
+from app.infrastructure.email.email_service.email_service import (
+    send_password_reset_email,
+)
+from app.infrastructure.email.email_service.email_worker import queue_verification_email
+from app.modules.authentication.domain.ports.unit_of_work import (
+    AuthenticationUnitOfWork,
+)
+from app.modules.security.abuse_protection import AbuseProtection
 from app.modules.security.password_manager import hash_password, verify_password
 from app.modules.security.token_manager import (
     TokenManager,
     decode_email_verification_token,
     decode_password_reset_token,
 )
-from app.modules.authentication.domain.ports.unit_of_work import AuthenticationUnitOfWork
-from app.exceptions.exceptions import UnauthorizedError, DomainError, NotFoundError
 from app.modules.shared.enums import UserStatus
-from app.infrastructure.email.email_service.email_worker import queue_verification_email
-from app.infrastructure.email.email_service.email_service import send_password_reset_email
-from app.core.config import settings
-from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.user.application.services.rules import validate_password_strength
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -37,13 +41,17 @@ def _dummy_password_hash() -> str:
 
 
 class AuthService:
-    def __init__(self, uow: AuthenticationUnitOfWork, abuse_protection: AbuseProtection):
-        self.uow = uow # Context manager
+    def __init__(
+        self, uow: AuthenticationUnitOfWork, abuse_protection: AbuseProtection
+    ):
+        self.uow = uow  # Context manager
         self._abuse = abuse_protection
         self._tokens = TokenManager(abuse_protection=abuse_protection)
-    
+
     # Login API
-    async def login(self, username: str, password: str, ip: str, user_agent: str | None = None):
+    async def login(
+        self, username: str, password: str, ip: str, user_agent: str | None = None
+    ):
         """Rate limited login API.
 
         The session is created first so the access token can be bound to its
@@ -63,7 +71,6 @@ class AuthService:
         return self._tokens.create_login_token(
             data={"sub": str(user.id), "sid": session_id}
         )
-    
 
     # Authenticate user and return a user and a token
     async def _authenticate(self, username: str, password: str):
@@ -75,30 +82,33 @@ class AuthService:
             raise UnauthorizedError("Password is required")
 
         try:
-           async with self.uow:
+            async with self.uow:
                 # Fetch user and perform security checks
-                user = await self.uow.user_repo.get_user_by_username(normalized_username)
+                user = await self.uow.user_repo.get_user_by_username(
+                    normalized_username
+                )
 
                 # Always run Argon2, even when the username is unknown, so the
                 # response time does not disclose whether the account exists.
                 stored_hash = user.password_hash if user else _dummy_password_hash()
-                verified_hash = await asyncio.to_thread(verify_password, stored_hash, password)
+                verified_hash = await asyncio.to_thread(
+                    verify_password, stored_hash, password
+                )
 
                 if not user or not verified_hash:
                     raise DomainError("Invalid username or password")
-                
+
                 if user.status != UserStatus.VERIFIED:
                     # Deliberately masked below into the generic error: revealing
                     # "exists but unverified" would confirm the account exists.
                     raise DomainError("Email not approved")
-             
+
                 # Opportunistically upgrade hash parameters on successful login.
                 if user.apply_verified_password_hash(verified_hash):
                     await self.uow.user_repo.save(user)
         except DomainError:
             raise UnauthorizedError("Invalid username or password")
         return user
-    
 
     # Verify user account by email
     async def verify_user_account(self, token: str):
@@ -119,9 +129,8 @@ class AuthService:
             # Mark account as verified
             user_acc.verify()
             await self.uow.user_repo.save(user_acc)
-    
 
-    # Enqueue a verification email           
+    # Enqueue a verification email
     def enqueue_verification_email(self, background_tasks, payload) -> None:
         """Enqueue verification email."""
         try:
@@ -133,24 +142,31 @@ class AuthService:
                 name=payload.full_name,
                 user_id=payload.id,
             )
-            
+
             logger.info("Email dispatched.")
         except DomainError as e:
             raise e
-    
+
     # Create session and apply rate limiting
-    async def create_session(self, user_id: str, user_agent: str | None, ip_address: str | None):
+    async def create_session(
+        self, user_id: str, user_agent: str | None, ip_address: str | None
+    ):
         """Create session and apply rate limit."""
         await self._abuse.guard_session_refresh(ip=ip_address)
-        refresh_token, session = await self._create_session(user_id, user_agent, ip_address)
-        return refresh_token, session 
-    
+        refresh_token, session = await self._create_session(
+            user_id, user_agent, ip_address
+        )
+        return refresh_token, session
 
     # Create a user session
-    async def _create_session(self, user_id: str, user_agent: str | None, ip_address: str | None):
+    async def _create_session(
+        self, user_id: str, user_agent: str | None, ip_address: str | None
+    ):
         refresh_token = secrets.token_urlsafe(32)
         refresh_hash = self._hash_refresh_token(refresh_token)
-        expires_at = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        expires_at = datetime.now(UTC) + timedelta(
+            days=settings.REFRESH_TOKEN_EXPIRE_DAYS
+        )
 
         async with self.uow:
             # The repository builds the entity: this context drives the user
@@ -166,10 +182,12 @@ class AuthService:
 
     # Request password reset and apply rate limiting.
     async def request_password_reset(self, email: str, background_tasks) -> str:
-          """Request password reset and apply rate limt."""
-          await self._abuse.guard_password_reset(email)
-          return await self._request_password_reset(email=email, background_tasks=background_tasks)
-    
+        """Request password reset and apply rate limt."""
+        await self._abuse.guard_password_reset(email)
+        return await self._request_password_reset(
+            email=email, background_tasks=background_tasks
+        )
+
     # Request password reset
     async def _request_password_reset(self, email: str, background_tasks) -> str:
         # Intentional generic response to avoid account enumeration.
@@ -179,17 +197,16 @@ class AuthService:
 
         # Placeholder for future email validity integration.
         if not self._is_email_valid_for_delivery(normalized_email):
-          return "If the e-mail is registered, you will receive a reset link."
+            return "If the e-mail is registered, you will receive a reset link."
 
         async with self.uow.read_only():
             user = await self.uow.user_repo.get_user_by_email(normalized_email)
         if not user:
             return "If the e-mail is registered, you will receive a reset link."
-       
+
         # Create a password reset token
         token = self._tokens.create_password_reset_token(user.id)
-        
-        
+
         # add a to send a reset token
         background_tasks.add_task(
             send_password_reset_email,
@@ -199,7 +216,6 @@ class AuthService:
         )
         logger.info("Email dispatched.")
         return "If email is registered you will recieve an email with a reset link."
-
 
     async def reset_password(
         self, token: str, new_password: str, confirm_password: str
@@ -214,9 +230,11 @@ class AuthService:
         if new_password != confirm_password:
             raise UnauthorizedError("Passwords do not match")
         validate_password_strength(new_password)
-       
+
         payload = decode_password_reset_token(token=token)
-        if not await self._tokens.consume_password_reset_token(token=token, exp=payload["exp"]):
+        if not await self._tokens.consume_password_reset_token(
+            token=token, exp=payload["exp"]
+        ):
             raise UnauthorizedError("Reset token has already been used")
         async with self.uow:
             user = await self.uow.user_repo.get_user_by_id(payload["user_id"])
@@ -226,22 +244,28 @@ class AuthService:
             await self.uow.user_repo.save(user)
             await self.uow.session_repo.revoke_user_sessions(
                 user_id=user.id,
-                revoked_at=datetime.now(timezone.utc),
+                revoked_at=datetime.now(UTC),
             )
         return user
 
     # Rotate sessions and apply rate limiting
-    async def rotate_session(self, refresh_token: str, user_agent: str | None, ip_address: str | None):
-           """Rotate session and apply rate limiting."""
-           await self._abuse.guard_session_refresh(ip=ip_address)
+    async def rotate_session(
+        self, refresh_token: str, user_agent: str | None, ip_address: str | None
+    ):
+        """Rotate session and apply rate limiting."""
+        await self._abuse.guard_session_refresh(ip=ip_address)
 
-           user, access_token, new_refresh = await self._rotate_session(refresh_token, user_agent, ip_address)
-           return user, access_token, new_refresh
+        user, access_token, new_refresh = await self._rotate_session(
+            refresh_token, user_agent, ip_address
+        )
+        return user, access_token, new_refresh
 
     # Rotate sessions
-    async def _rotate_session(self, refresh_token: str, user_agent: str | None, ip_address: str | None):
+    async def _rotate_session(
+        self, refresh_token: str, user_agent: str | None, ip_address: str | None
+    ):
         refresh_hash = self._hash_refresh_token(refresh_token)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         async with self.uow:
             session = await self.uow.session_repo.get_by_refresh_hash(refresh_hash)
             expires_at = self._as_utc(session.expires_at) if session else None
@@ -271,13 +295,12 @@ class AuthService:
         # that session invalidates both the refresh token and the access token.
         access_token = self._access_token_for(user, session_id)
         return user, access_token, new_refresh
-    
 
     # Revoke a session
     async def revoke_session(self, refresh_token: str) -> None:
         """Revoke user sessions."""
         refresh_hash = self._hash_refresh_token(refresh_token)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         async with self.uow:
             session = await self.uow.session_repo.get_by_refresh_hash(refresh_hash)
             if not session:
@@ -286,7 +309,7 @@ class AuthService:
             # Also autoflush-dependent before, with the same consequence:
             # logout returned 200 and the session stayed usable.
             await self.uow.session_repo.save(session)
-    
+
     # Hash the refresh token
     def _hash_refresh_token(self, refresh_token: str) -> str:
         """Hashes refresh token."""
@@ -298,8 +321,8 @@ class AuthService:
             return None
         if value.tzinfo is None:
             # Some DB backends (e.g., SQLite) return naive datetimes.
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
     def _is_email_valid_for_delivery(self, email: str) -> bool:
         # SMTP/email legitimacy validation hook can be plugged in here later.

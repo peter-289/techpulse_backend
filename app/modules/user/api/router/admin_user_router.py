@@ -32,10 +32,13 @@ class AdminUserUpdate(BaseModel):
 async def list_users(
     limit: int = Query(100, ge=1, le=200),
     before_id: str | None = Query(None),
+    search: str | None = Query(None, max_length=120),
+    role: RoleEnum | None = Query(None),
+    status: UserStatus | None = Query(None),
     service: UserService = Depends(get_service),
     _admin: CurrentUser = Depends(require_role(RoleEnum.ADMIN)),
 ):
-    return await service.list_users(limit=limit, before_id=before_id)
+    return await service.list_users(limit=limit, before_id=before_id, search=search, role=role, status=status)
 
 
 @router.get("/{user_id}", response_model=UserRead)

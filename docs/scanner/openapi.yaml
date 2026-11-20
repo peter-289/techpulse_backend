@@ -1,0 +1,197 @@
+openapi: 3.1.0
+info:
+  title: Techpulse scanner engine API
+  version: 1.0.0
+  description: >-
+    Private, asynchronous contract between the marketplace and the external
+    scanner engine. Binary contents never travel through this API.
+servers:
+  - url: https://scanner.internal.example/v1
+    description: Placeholder private endpoint; deployment supplies the real host.
+security:
+  - mutualTLS: []
+tags:
+  - name: scan-jobs
+    description: Asynchronous scan job lifecycle
+paths:
+  /scan-jobs:
+    post:
+      operationId: createScanJob
+      tags: [scan-jobs]
+      security: [{ mutualTLS: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScanJobRequest' }
+      responses:
+        '202':
+          description: Job accepted. Repeated idempotency keys return the same job.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanJobAccepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /scan-jobs/{job_id}:
+    get:
+      operationId: getScanJob
+      tags: [scan-jobs]
+      security: [{ mutualTLS: [] }]
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: Current job state and report reference when complete.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanJobStatus' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: cancelScanJob
+      tags: [scan-jobs]
+      security: [{ mutualTLS: [] }]
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '202':
+          description: Cancellation accepted or already applied.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanJobStatus' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /callbacks/scan-results:
+    post:
+      operationId: receiveScanCallback
+      tags: [scan-jobs]
+      description: >-
+        This operation is implemented by the marketplace, not the engine. It is
+        listed here to keep the signed callback payload in the same contract.
+      security: [{ mutualTLS: [] }]
+      parameters:
+        - { name: X-Scan-Timestamp, in: header, required: true, schema: { type: string, format: date-time } }
+        - { name: X-Scan-Nonce, in: header, required: true, schema: { type: string, minLength: 16, maxLength: 128 } }
+        - { name: X-Scan-Signature, in: header, required: true, schema: { type: string, minLength: 16, maxLength: 256 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScanCallback' }
+      responses:
+        '204': { description: Callback accepted or duplicate already applied. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+components:
+  securitySchemes:
+    mutualTLS:
+      type: mutualTLS
+      description: Client certificates are issued by the private scanner PKI.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 16, maxLength: 255 }
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Request rejected.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: mTLS or callback authentication failed.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Idempotency or state conflict.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Job not found.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    PayloadTooLarge:
+      description: Job or referenced object exceeds configured limits.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: Rate limit exceeded.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    ValidationError:
+      description: Schema or domain validation failed.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unavailable:
+      description: Scanner cannot accept work.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    ScanJobRequest:
+      type: object
+      additionalProperties: false
+      required: [submission_id, object_key, expected_sha256, size_bytes, declared_type, callback_url]
+      properties:
+        submission_id: { type: string, format: uuid }
+        object_key: { type: string, minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9/_:.=-]+$' }
+        expected_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        size_bytes: { type: integer, minimum: 1, maximum: 5368709120 }
+        declared_type: { type: string, minLength: 1, maxLength: 255 }
+        priority: { type: integer, minimum: 0, maximum: 100, default: 50 }
+        callback_url: { type: string, format: uri, maxLength: 2048 }
+        requested_profile: { type: string, minLength: 1, maxLength: 64, default: linux-default }
+    ScanJobAccepted:
+      type: object
+      additionalProperties: false
+      required: [job_id, submission_id, state]
+      properties:
+        job_id: { type: string, format: uuid }
+        submission_id: { type: string, format: uuid }
+        state: { $ref: '#/components/schemas/JobState' }
+    ScanJobStatus:
+      type: object
+      additionalProperties: false
+      required: [job_id, submission_id, state, updated_at]
+      properties:
+        job_id: { type: string, format: uuid }
+        submission_id: { type: string, format: uuid }
+        state: { $ref: '#/components/schemas/JobState' }
+        updated_at: { type: string, format: date-time }
+        verdict: { $ref: '#/components/schemas/Verdict' }
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        report_ref: { type: string, maxLength: 1024 }
+        report_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        failure_reason: { type: string, maxLength: 512 }
+    ScanCallback:
+      type: object
+      additionalProperties: false
+      required: [job_id, submission_id, state, timestamp, nonce]
+      properties:
+        job_id: { type: string, format: uuid }
+        submission_id: { type: string, format: uuid }
+        state: { $ref: '#/components/schemas/JobState' }
+        verdict: { $ref: '#/components/schemas/Verdict' }
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        report_ref: { type: string, maxLength: 1024 }
+        report_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        timestamp: { type: string, format: date-time }
+        nonce: { type: string, minLength: 16, maxLength: 128 }
+    JobState:
+      type: string
+      enum: [Received, Validating, Queued, Provisioning, Injecting, Executing, Collecting, Analyzing, Reporting, Completed, Rejected, Failed, TimedOut, Cancelled]
+    Verdict:
+      type: string
+      enum: [Safe, Suspicious, Malicious]
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string, maxLength: 64 }
+        message: { type: string, maxLength: 512 }
+        request_id: { type: string, maxLength: 128 }

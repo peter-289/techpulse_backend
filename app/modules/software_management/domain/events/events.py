@@ -1,19 +1,17 @@
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 from app.modules.shared.events import DomainEvent
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True, slots=True)
 class SoftwareDomainEvent(DomainEvent):
     """Represents any event that occurrs in the software context."""
-    ...
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,10 +26,12 @@ class MalwareScanRequestedEvent(SoftwareDomainEvent):
 @dataclass(frozen=True, slots=True)
 class MalwareScanSuccessEvent(SoftwareDomainEvent):
     """MalwareScan event"""
+
     software_id: UUID
     version_id: UUID
     artifact_id: UUID
     occurred_at: datetime
+
 
 @dataclass(frozen=True, slots=True)
 class MalwareScanFailedEvent(SoftwareDomainEvent):
@@ -67,11 +67,13 @@ class VersionPublishedEvent(SoftwareDomainEvent):
     software_id: UUID
     version_id: UUID
 
+
 @dataclass(frozen=True, slots=True)
 class VersionAddedEvent(SoftwareDomainEvent):
     added_at: datetime
     software_id: UUID
     version_id: UUID
+
 
 @dataclass(frozen=True, slots=True)
 class VersionDeprecatedEvent(SoftwareDomainEvent):
@@ -79,17 +81,20 @@ class VersionDeprecatedEvent(SoftwareDomainEvent):
     software_id: UUID
     version_id: UUID
 
+
 @dataclass(frozen=True, slots=True)
 class VersionRevokedEvent(SoftwareDomainEvent):
     revoked_at: datetime
     software_id: UUID
     version_id: UUID
 
+
 @dataclass(frozen=True, slots=True)
 class VersionArchivedEvent(SoftwareDomainEvent):
     archived_at: datetime
     software_id: UUID
     version_id: UUID
+
 
 @dataclass(frozen=True, slots=True)
 class VersionRemovedEvent(SoftwareDomainEvent):
@@ -102,44 +107,59 @@ class VersionRemovedEvent(SoftwareDomainEvent):
 @dataclass(frozen=True, slots=True)
 class SoftwareDownloadedEvent(SoftwareDomainEvent):
     """Software downloaded event"""
+
     software_id: UUID
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareAccessPolicyUpdatedEvent(SoftwareDomainEvent):
     """Access policy changed event"""
+
     software_id: UUID
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareArchivedEvent(SoftwareDomainEvent):
     """Software archived event."""
+
     software_id: UUID
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwarePriceUpdatedEvent(SoftwareDomainEvent):
     """Software price updated event."""
+
     old_price: int
     new_price: int
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareRenamedEvent(SoftwareDomainEvent):
     """Software rename event"""
+
     new_name: str
     old_name: str
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareDescriptionUpdatedEvent(SoftwareDomainEvent):
     """Software description changed event."""
+
     old_description: str
     new_description: str
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareDeletedEvent(SoftwareDomainEvent):
     """Software deleted event"""
+
     deleted_at: datetime
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareVisibilityUpdatedEvent(SoftwareDomainEvent):
     """Software visibility changed event"""
+
     old_visibility: str
     new_visibility: str
 
@@ -147,13 +167,15 @@ class SoftwareVisibilityUpdatedEvent(SoftwareDomainEvent):
 @dataclass(frozen=True, slots=True)
 class SoftwarePublishedEvent(SoftwareDomainEvent):
     """Software published event"""
+
     published_at: datetime
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareRestoredEvent(SoftwareDomainEvent):
     """Software restored."""
-    software_id: UUID
 
+    software_id: UUID
 
 
 def malware_scan_requested(
@@ -177,12 +199,12 @@ def malware_scan_requested(
 
 
 def malware_scan_success(
-        software_id: UUID, 
-        version_id: UUID, 
-        artifact_id: UUID,
-        actor_id: UUID | None = None,
-        aggregate_id: UUID | None = None,
-        ) -> MalwareScanSuccessEvent:
+    software_id: UUID,
+    version_id: UUID,
+    artifact_id: UUID,
+    actor_id: UUID | None = None,
+    aggregate_id: UUID | None = None,
+) -> MalwareScanSuccessEvent:
     return MalwareScanSuccessEvent(
         occurred_at=utc_now(),
         software_id=software_id,
@@ -213,4 +235,9 @@ def malware_scan_failed(
 
 
 def version_published(software_id: UUID, version_id: UUID) -> VersionPublishedEvent:
-    return VersionPublishedEvent(occurred_at=utc_now(), software_id=software_id, version_id=version_id)
+    return VersionPublishedEvent(
+        occurred_at=utc_now(),
+        software_id=software_id,
+        version_id=version_id,
+        aggregate_id=software_id,
+    )

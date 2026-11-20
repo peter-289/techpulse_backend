@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/scanner-core",
+  "crates/scanner-schemas",
+  "crates/scanner-api",
+  "crates/scanner-orchestrator",
+  "crates/scanner-sandbox",
+  "crates/scanner-exec",
+  "crates/scanner-telemetry",
+  "crates/scanner-guest-agent",
+  "crates/scanner-ebpf",
+  "crates/scanner-static",
+  "crates/scanner-analysis",
+  "crates/scanner-report",
+  "crates/scanner-testkit",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Proprietary"
+rust-version = "1.85"
+
+[workspace.dependencies]
+async-trait = "0.1"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+uuid = { version = "1", features = ["serde", "v4"] }

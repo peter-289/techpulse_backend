@@ -92,9 +92,9 @@ class UserService:
         async with self.uow:
             return await self.uow.user_repo.add_user(user)
 
-    async def list_users(self, limit: int = 100, before_id: str | None = None) -> list[User]:
+    async def list_users(self, limit: int = 100, before_id: str | None = None, search: str | None = None, role: RoleEnum | None = None, status: UserStatus | None = None) -> list[User]:
         async with self.uow.read_only():
-            users = await self.uow.user_repo.list_users(limit=limit, before_id=before_id)
+            users = await self.uow.user_repo.list_users(limit=limit, before_id=before_id, search=search, role=role, status=status)
             logger.debug("Fetched users page", extra={"limit": limit, "before_id": before_id})
             return users
 

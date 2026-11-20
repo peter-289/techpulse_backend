@@ -1,16 +1,15 @@
-from jose import JWTError, jwt
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
+
+from fastapi import HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from fastapi import  HTTPException, status
+from jose import JWTError, jwt
 
-
-from app.modules.security.abuse_protection import AbuseProtection
 from app.core.config import settings
-
+from app.modules.security.abuse_protection import AbuseProtection
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
@@ -18,7 +17,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=F
 credentials_exception = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
     detail="Could not validate credentials",
-    headers={"WWW-Authenticate": "Bearer"}
+    headers={"WWW-Authenticate": "Bearer"},
 )
 
 # Email verification
@@ -150,7 +149,9 @@ class TokenManager:
     def __init__(self, abuse_protection: AbuseProtection):
         self._abuse = abuse_protection
 
-    def create_login_token(self, data: dict, expires_delta: timedelta | None = None) -> str:
+    def create_login_token(
+        self, data: dict, expires_delta: timedelta | None = None
+    ) -> str:
         """Creates a login token.
 
         Always carries ``exp``/``iat``/``iss``/``typ``/``jti`` plus the ``sid``
@@ -158,8 +159,10 @@ class TokenManager:
         invalidates the access token immediately instead of leaving it usable
         until it expires on its own.
         """
-        now = datetime.now(timezone.utc)
-        expire = now + (expires_delta or timedelta(minutes=settings.LOGIN_TOKEN_EXPIRE_MINUTES))
+        now = datetime.now(UTC)
+        expire = now + (
+            expires_delta or timedelta(minutes=settings.LOGIN_TOKEN_EXPIRE_MINUTES)
+        )
 
         to_encode = dict(data)
         to_encode.update(
@@ -175,7 +178,7 @@ class TokenManager:
 
     def create_email_verification_token(self, user_id: str) -> str:
         """Creates an email verification token."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expire = now + timedelta(minutes=settings.EMAIL_TOKEN_EXPIRE_MINUTES)
         payload = {
             "sub": str(user_id),
@@ -186,11 +189,13 @@ class TokenManager:
             "purpose": EXPECTED_PURPOSE,
             "iss": EXPECTED_ISSUER,
         }
-        return jwt.encode(payload, settings.EMAIL_VERIFY_SECRET, algorithm=settings.ALGORITHM)
+        return jwt.encode(
+            payload, settings.EMAIL_VERIFY_SECRET, algorithm=settings.ALGORITHM
+        )
 
     def create_password_reset_token(self, user_id: str) -> str:
         """Creates a password reset token."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expire = now + timedelta(minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES)
         payload = {
             "sub": str(user_id),
@@ -201,9 +206,13 @@ class TokenManager:
             "purpose": EXPECTED_RESET_PURPOSE,
             "iss": EXPECTED_ISSUER,
         }
-        return jwt.encode(payload, settings.PASSWORD_RESET_SECRET, algorithm=settings.ALGORITHM)
+        return jwt.encode(
+            payload, settings.PASSWORD_RESET_SECRET, algorithm=settings.ALGORITHM
+        )
 
-    async def consume_password_reset_token(self, token: str, exp: int | float | datetime) -> bool:
+    async def consume_password_reset_token(
+        self, token: str, exp: float | datetime
+    ) -> bool:
         """Marks a reset token as used so it cannot be replayed."""
         return await self._consume_once(
             scope="password_reset_token",
@@ -211,7 +220,9 @@ class TokenManager:
             exp=exp,
         )
 
-    async def consume_email_verification_token(self, token: str, exp: int | float | datetime) -> bool:
+    async def consume_email_verification_token(
+        self, token: str, exp: float | datetime
+    ) -> bool:
         """Marks a verification token as used so a leaked link cannot be replayed."""
         return await self._consume_once(
             scope="email_verification_token",
@@ -219,14 +230,16 @@ class TokenManager:
             exp=exp,
         )
 
-    async def _consume_once(self, scope: str, token: str, exp: int | float | datetime) -> bool:
+    async def _consume_once(
+        self, scope: str, token: str, exp: float | datetime
+    ) -> bool:
         """Single-use gate keyed on the token fingerprint, expiring with the token."""
         if isinstance(exp, datetime):
             expiry_ts = int(exp.timestamp())
         else:
             expiry_ts = int(exp)
 
-        now_ts = int(datetime.now(timezone.utc).timestamp())
+        now_ts = int(datetime.now(UTC).timestamp())
         ttl_seconds = max(1, expiry_ts - now_ts)
         token_fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
         return await self._abuse.acquire_once(

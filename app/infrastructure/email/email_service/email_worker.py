@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+
 from fastapi import BackgroundTasks
 
 from app.core.config import settings
@@ -12,20 +13,21 @@ from app.infrastructure.email.email_service.verification_recovery import (
 
 logger = logging.getLogger(__name__)
 
+
 def queue_verification_email(
     background_tasks: BackgroundTasks,
     token: str,
     email: str,
     name: str,
-    user_id: int | None = None,
+    user_id: str | None = None,
 ) -> None:
     try:
         background_tasks.add_task(
-             _send_verification_email_with_retries,
-             token,
-             email,
-             name,
-             user_id,
+            _send_verification_email_with_retries,
+            token,
+            email,
+            name,
+            user_id,
         )
         logger.info("Added email to queue.")
     except Exception as exc:
@@ -36,7 +38,7 @@ async def _send_verification_email_with_retries(
     token: str,
     email: str,
     name: str,
-    user_id: int | None = None,
+    user_id: str | None = None,
     max_attempts: int = settings.EMAIL_RETRY_MAX_ATTEMPTS,
     base_delay_seconds: int = settings.EMAIL_RETRY_BASE_DELAY_SECONDS,
     max_delay_seconds: int = settings.EMAIL_RETRY_MAX_DELAY_SECONDS,

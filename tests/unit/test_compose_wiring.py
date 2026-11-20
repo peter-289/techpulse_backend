@@ -15,7 +15,6 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_PATH = ROOT / "docker-compose.yml"
@@ -87,12 +86,10 @@ class TestMigrationLifecycle:
         executing = [
             line.strip()
             for line in ENTRYPOINT_PATH.read_text().splitlines()
-            if line.strip()
-            and not line.strip().startswith("#")
-            and "alembic" in line
+            if line.strip() and not line.strip().startswith("#") and "alembic" in line
         ]
-        assert not executing, (
-            "docker-entrypoint.sh invokes alembic: " + "; ".join(executing)
+        assert not executing, "docker-entrypoint.sh invokes alembic: " + "; ".join(
+            executing
         )
 
     def test_no_startup_run_migrations_switch_remains(self) -> None:
@@ -228,8 +225,8 @@ class TestSingleRootEnvFile:
             for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):[?-]", raw_compose)
         }
         assert required, "expected at least one ${VAR:?...} guard"
-        assert required <= declared_env_vars, (
-            "required but undeclared: " + ", ".join(sorted(required - declared_env_vars))
+        assert required <= declared_env_vars, "required but undeclared: " + ", ".join(
+            sorted(required - declared_env_vars)
         )
 
     def test_the_app_service_receives_the_root_env_file(self, services: dict) -> None:
@@ -250,7 +247,9 @@ class TestSingleRootEnvFile:
 
 class TestDevOnlyServices:
     @pytest.mark.parametrize("name", ["mailhog", "pgadmin"])
-    def test_local_dev_services_are_profile_gated(self, services: dict, name: str) -> None:
+    def test_local_dev_services_are_profile_gated(
+        self, services: dict, name: str
+    ) -> None:
         assert "dev" in (services.get(name, {}).get("profiles") or []), (
             f"{name} is local-dev only and must not start under `docker compose up`"
         )

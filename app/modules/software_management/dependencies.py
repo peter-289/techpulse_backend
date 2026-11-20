@@ -28,6 +28,8 @@ from app.infrastructure.external_apis.scanner_service.malware_scanner import (
     get_malware_scanner,
 )
 from app.infrastructure.storage.local_artifact_stager import LocalArtifactStager
+from app.modules.shared.container import signer, storage
+from app.modules.shared.dependencies import get_unit_of_work
 from app.modules.software_management.application.services.category_service import (
     CategoryService,
 )
@@ -48,8 +50,7 @@ from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
 from app.modules.software_management.domain.ports.storage import Storage
-from app.modules.shared.container import signer, storage
-from app.modules.shared.dependencies import get_unit_of_work
+
 
 # === GET LOCAL STORAGE ===
 def get_storage() -> Storage:
@@ -75,27 +76,29 @@ def get_scanner() -> MalwareScanner:
 
 
 # === GET CATEGORY SERVICE ===
-def get_category_service(unit_of_work: UnitOfWork = Depends(get_unit_of_work)) -> CategoryService:
+def get_category_service(
+    unit_of_work: UnitOfWork = Depends(get_unit_of_work),
+) -> CategoryService:
     return CategoryService(unit_of_work=unit_of_work)
 
 
 # === GET DOWNLOAD SERVICE ===
 def get_download_service(
-        signer: DownloadSigner = Depends(get_signer),
-        unit_of_work: UnitOfWork = Depends(get_unit_of_work),
-        storage: Storage = Depends(get_storage),
+    signer: DownloadSigner = Depends(get_signer),
+    unit_of_work: UnitOfWork = Depends(get_unit_of_work),
+    storage: Storage = Depends(get_storage),
 ) -> DownloadService:
     return DownloadService(uow=unit_of_work, url_signer=signer, storage=storage)
 
 
 # === GET SOFTWARE SERVICE ===
 def get_software_service(
-        download_service: DownloadService = Depends(get_download_service),
-        storage: Storage = Depends(get_storage),
-        malware_scanner: MalwareScanner = Depends(get_scanner),
-        unit_of_work: UnitOfWork = Depends(get_unit_of_work),
-        category_service: CategoryService = Depends(get_category_service),
-        event_publisher: DomainEventPublisher = Depends(get_event_publisher),
+    download_service: DownloadService = Depends(get_download_service),
+    storage: Storage = Depends(get_storage),
+    malware_scanner: MalwareScanner = Depends(get_scanner),
+    unit_of_work: UnitOfWork = Depends(get_unit_of_work),
+    category_service: CategoryService = Depends(get_category_service),
+    event_publisher: DomainEventPublisher = Depends(get_event_publisher),
 ) -> SoftwareService:
     return SoftwareService(
         download_service=download_service,
@@ -104,7 +107,7 @@ def get_software_service(
         unit_of_work=unit_of_work,
         category_service=category_service,
         event_publisher=event_publisher,
-        )
+    )
 
 
 # === GET ARTIFACT STAGER ===

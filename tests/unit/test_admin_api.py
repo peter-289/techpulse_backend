@@ -40,18 +40,13 @@ the security context a refactor rather than a rewrite.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import app.infrastructure.database.models  # noqa: F401  (registers all tables)
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
-from jose import jwt
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
-
-import app.infrastructure.database.models  # noqa: F401  (registers all tables)
 from app.core.config import settings
 from app.exceptions.handlers import register_exception_handlers
 from app.infrastructure.database.db_setup import Base
@@ -69,6 +64,10 @@ from app.modules.security.token_manager import (
 )
 from app.modules.shared.dependencies import get_db
 from app.modules.shared.enums import RoleEnum, UserStatus
+from fastapi import FastAPI
+from jose import jwt
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 #: The event types ``/admin/cookie-activity`` is defined as tracking. Spelled out
 #: here rather than imported, because the set is the endpoint's contract.
@@ -86,7 +85,7 @@ COOKIE_TRACKED_TYPES = (
 
 
 def _access_token(user_id: str, session_id: int) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return jwt.encode(
         {
             "sub": user_id,
@@ -138,7 +137,7 @@ async def admin_token(session_factory) -> str:
         user_session = UserSession(
             user_id=user.id,
             refresh_token_hash=uuid4().hex,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
         )
         db.add_all([user, user_session])
         await db.commit()
@@ -162,7 +161,7 @@ async def user_token(session_factory) -> str:
         user_session = UserSession(
             user_id=user.id,
             refresh_token_hash=uuid4().hex,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
         )
         db.add_all([user, user_session])
         await db.commit()
@@ -198,7 +197,7 @@ async def _seed_events(session_factory, *specs) -> list[int]:
     ``age`` is how long before now the event happened, so ordering is explicit
     rather than dependent on insertion order.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = [
         AuditEvent(
             event_type=event_type,
@@ -244,7 +243,7 @@ async def _seed_alert(
         acknowledged=acknowledged,
         acknowledged_at=acknowledged_at,
         acknowledged_by_user_id=acknowledged_by,
-        created_at=datetime.now(timezone.utc) - age,
+        created_at=datetime.now(UTC) - age,
     )
     async with session_factory() as db:
         db.add(row)
@@ -257,7 +256,9 @@ async def _seed_alert(
 
 
 @pytest.mark.asyncio
-async def test_every_admin_route_rejects_anonymous_callers(client, session_factory) -> None:
+async def test_every_admin_route_rejects_anonymous_callers(
+    client, session_factory
+) -> None:
     for method, path in (
         ("GET", "/api/v1/admin/alerts"),
         ("GET", "/api/v1/admin/audit-events"),
@@ -271,7 +272,9 @@ async def test_every_admin_route_rejects_anonymous_callers(client, session_facto
 
 
 @pytest.mark.asyncio
-async def test_every_admin_route_rejects_a_non_admin(client, user_token, session_factory) -> None:
+async def test_every_admin_route_rejects_a_non_admin(
+    client, user_token, session_factory
+) -> None:
     for method, path in (
         ("GET", "/api/v1/admin/alerts"),
         ("GET", "/api/v1/admin/audit-events"),
@@ -281,7 +284,9 @@ async def test_every_admin_route_rejects_a_non_admin(client, user_token, session
         response = await client.request(method, path, headers=_auth(user_token))
         assert response.status_code == 403, path
         assert response.json() == {"detail": "Forbidden!"}
-    response = await client.patch("/api/v1/admin/alerts/1/ack", headers=_auth(user_token))
+    response = await client.patch(
+        "/api/v1/admin/alerts/1/ack", headers=_auth(user_token)
+    )
     assert response.status_code == 403
 
 
@@ -296,7 +301,9 @@ async def test_logs_returns_the_configured_path_and_the_requested_line_count(
     log.write_text("".join(f"line {n}\n" for n in range(10)), encoding="utf-8")
     monkeypatch.setattr(settings, "LOG_FILE_PATH", str(log))
 
-    response = await client.get("/api/v1/admin/logs?lines=3", headers=_auth(admin_token))
+    response = await client.get(
+        "/api/v1/admin/logs?lines=3", headers=_auth(admin_token)
+    )
 
     assert response.status_code == 200
     body = response.json()
@@ -340,7 +347,9 @@ async def test_logs_redacts_credentials_before_returning_them(
 
 
 @pytest.mark.asyncio
-async def test_logs_tolerates_a_missing_file(client, admin_token, tmp_path, monkeypatch) -> None:
+async def test_logs_tolerates_a_missing_file(
+    client, admin_token, tmp_path, monkeypatch
+) -> None:
     monkeypatch.setattr(settings, "LOG_FILE_PATH", str(tmp_path / "never-written.log"))
 
     response = await client.get("/api/v1/admin/logs", headers=_auth(admin_token))
@@ -351,8 +360,12 @@ async def test_logs_tolerates_a_missing_file(client, admin_token, tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_logs_validates_the_line_count(client, admin_token) -> None:
-    assert (await client.get("/api/v1/admin/logs?lines=0", headers=_auth(admin_token))).status_code == 422
-    assert (await client.get("/api/v1/admin/logs?lines=1001", headers=_auth(admin_token))).status_code == 422
+    assert (
+        await client.get("/api/v1/admin/logs?lines=0", headers=_auth(admin_token))
+    ).status_code == 422
+    assert (
+        await client.get("/api/v1/admin/logs?lines=1001", headers=_auth(admin_token))
+    ).status_code == 422
 
 
 # === GET /api/v1/admin/alerts ===
@@ -366,7 +379,7 @@ async def test_alerts_hides_acknowledged_ones_by_default(
     await _seed_alert(
         session_factory,
         acknowledged=True,
-        acknowledged_at=datetime.now(timezone.utc),
+        acknowledged_at=datetime.now(UTC),
         acknowledged_by="someone",
     )
 
@@ -379,7 +392,9 @@ async def test_alerts_hides_acknowledged_ones_by_default(
 
 
 @pytest.mark.asyncio
-async def test_alerts_can_include_acknowledged_ones(client, admin_token, session_factory) -> None:
+async def test_alerts_can_include_acknowledged_ones(
+    client, admin_token, session_factory
+) -> None:
     await _seed_alert(session_factory, age=timedelta(minutes=2))
     await _seed_alert(session_factory, acknowledged=True, age=timedelta(minutes=1))
 
@@ -448,7 +463,9 @@ async def test_alerts_limit_applies_and_count_is_the_page_size(
     for n in range(5):
         await _seed_alert(session_factory, age=timedelta(minutes=n + 1))
 
-    response = await client.get("/api/v1/admin/alerts?limit=2", headers=_auth(admin_token))
+    response = await client.get(
+        "/api/v1/admin/alerts?limit=2", headers=_auth(admin_token)
+    )
 
     body = response.json()
     assert body["count"] == 2
@@ -457,8 +474,12 @@ async def test_alerts_limit_applies_and_count_is_the_page_size(
 
 @pytest.mark.asyncio
 async def test_alerts_validates_the_limit(client, admin_token) -> None:
-    assert (await client.get("/api/v1/admin/alerts?limit=0", headers=_auth(admin_token))).status_code == 422
-    assert (await client.get("/api/v1/admin/alerts?limit=501", headers=_auth(admin_token))).status_code == 422
+    assert (
+        await client.get("/api/v1/admin/alerts?limit=0", headers=_auth(admin_token))
+    ).status_code == 422
+    assert (
+        await client.get("/api/v1/admin/alerts?limit=501", headers=_auth(admin_token))
+    ).status_code == 422
 
 
 # === PATCH /api/v1/admin/alerts/{alert_id}/ack ===
@@ -469,7 +490,7 @@ async def test_acknowledging_an_open_alert_records_who_and_when(
     client, admin_token, session_factory
 ) -> None:
     row = await _seed_alert(session_factory)
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
 
     response = await client.patch(
         f"/api/v1/admin/alerts/{row.id}/ack", headers=_auth(admin_token)
@@ -482,7 +503,10 @@ async def test_acknowledging_an_open_alert_records_who_and_when(
         assert stored.acknowledged is True
         assert stored.acknowledged_by_user_id is not None
         assert stored.acknowledged_at is not None
-        assert stored.acknowledged_at.replace(tzinfo=stored.acknowledged_at.tzinfo or timezone.utc) >= before
+        assert (
+            stored.acknowledged_at.replace(tzinfo=stored.acknowledged_at.tzinfo or UTC)
+            >= before
+        )
 
 
 @pytest.mark.asyncio
@@ -496,9 +520,12 @@ async def test_acknowledging_twice_reports_it_and_does_not_move_the_timestamp(
     the opposite of what happened, and ``SecurityAlert.acknowledge`` refuses to
     run twice for the same reason.
     """
-    first_seen = datetime.now(timezone.utc) - timedelta(hours=3)
+    first_seen = datetime.now(UTC) - timedelta(hours=3)
     row = await _seed_alert(
-        session_factory, acknowledged=True, acknowledged_at=first_seen, acknowledged_by="earlier-operator"
+        session_factory,
+        acknowledged=True,
+        acknowledged_at=first_seen,
+        acknowledged_by="earlier-operator",
     )
 
     response = await client.patch(
@@ -528,7 +555,9 @@ async def test_acknowledging_an_unknown_alert_reports_not_found_and_is_still_a_2
     change, so it happens deliberately or not at all. Note also that the
     not-found body carries no ``alert_id``, unlike the other two.
     """
-    response = await client.patch("/api/v1/admin/alerts/99999/ack", headers=_auth(admin_token))
+    response = await client.patch(
+        "/api/v1/admin/alerts/99999/ack", headers=_auth(admin_token)
+    )
 
     assert response.status_code == 200
     assert response.json() == {"detail": "Alert not found"}
@@ -545,14 +574,24 @@ async def test_acknowledging_validates_the_alert_id(client, admin_token) -> None
 
 
 @pytest.mark.asyncio
-async def test_audit_events_are_newest_first(client, admin_token, session_factory) -> None:
+async def test_audit_events_are_newest_first(
+    client, admin_token, session_factory
+) -> None:
     await _seed_events(
         session_factory,
         ("http.request", _ACTOR_ONE, "198.51.100.1", {"n": 1}, timedelta(minutes=5)),
-        ("auth.login.success", _ACTOR_ONE, "198.51.100.1", {"n": 2}, timedelta(minutes=1)),
+        (
+            "auth.login.success",
+            _ACTOR_ONE,
+            "198.51.100.1",
+            {"n": 2},
+            timedelta(minutes=1),
+        ),
     )
 
-    response = await client.get("/api/v1/admin/audit-events", headers=_auth(admin_token))
+    response = await client.get(
+        "/api/v1/admin/audit-events", headers=_auth(admin_token)
+    )
 
     assert response.status_code == 200
     body = response.json()
@@ -564,7 +603,9 @@ async def test_audit_events_are_newest_first(client, admin_token, session_factor
 
 
 @pytest.mark.asyncio
-async def test_audit_events_filter_by_type_and_actor(client, admin_token, session_factory) -> None:
+async def test_audit_events_filter_by_type_and_actor(
+    client, admin_token, session_factory
+) -> None:
     await _seed_events(
         session_factory,
         ("http.request", _ACTOR_ONE, "198.51.100.1", {}, timedelta(minutes=3)),
@@ -578,7 +619,8 @@ async def test_audit_events_filter_by_type_and_actor(client, admin_token, sessio
     assert by_type.json()["count"] == 2
 
     by_actor = await client.get(
-        f"/api/v1/admin/audit-events?actor_user_id={_ACTOR_ONE}", headers=_auth(admin_token)
+        f"/api/v1/admin/audit-events?actor_user_id={_ACTOR_ONE}",
+        headers=_auth(admin_token),
     )
     assert [item["event_type"] for item in by_actor.json()["items"]] == [
         "auth.login.success",
@@ -598,10 +640,18 @@ async def test_audit_event_items_expose_every_field_and_default_metadata(
 ) -> None:
     await _seed_events(
         session_factory,
-        ("http.request", _ACTOR_ONE, "198.51.100.1", {"page": "/x"}, timedelta(minutes=1)),
+        (
+            "http.request",
+            _ACTOR_ONE,
+            "198.51.100.1",
+            {"page": "/x"},
+            timedelta(minutes=1),
+        ),
     )
 
-    item = (await client.get("/api/v1/admin/audit-events", headers=_auth(admin_token))).json()["items"][0]
+    item = (
+        await client.get("/api/v1/admin/audit-events", headers=_auth(admin_token))
+    ).json()["items"][0]
 
     assert set(item) == {
         "id",
@@ -631,31 +681,46 @@ async def test_audit_events_expose_null_metadata_as_an_empty_object(
     and one nullable field arriving as ``null`` is the kind of thing that throws
     in the browser and is trivial to prevent here.
     """
-    await _seed_events(session_factory, ("http.request", None, None, None, timedelta(minutes=1)))
+    await _seed_events(
+        session_factory, ("http.request", None, None, None, timedelta(minutes=1))
+    )
 
-    item = (await client.get("/api/v1/admin/audit-events", headers=_auth(admin_token))).json()["items"][0]
+    item = (
+        await client.get("/api/v1/admin/audit-events", headers=_auth(admin_token))
+    ).json()["items"][0]
 
     assert item["metadata"] == {}
     assert item["actor_user_id"] is None
 
 
 @pytest.mark.asyncio
-async def test_audit_events_limit_and_validation(client, admin_token, session_factory) -> None:
+async def test_audit_events_limit_and_validation(
+    client, admin_token, session_factory
+) -> None:
     for n in range(4):
-        await _seed_events(session_factory, ("http.request", None, None, {}, timedelta(minutes=n + 1)))
+        await _seed_events(
+            session_factory, ("http.request", None, None, {}, timedelta(minutes=n + 1))
+        )
 
-    limited = await client.get("/api/v1/admin/audit-events?limit=3", headers=_auth(admin_token))
+    limited = await client.get(
+        "/api/v1/admin/audit-events?limit=3", headers=_auth(admin_token)
+    )
     assert limited.json()["count"] == 3
 
     assert (
-        await client.get("/api/v1/admin/audit-events?limit=0", headers=_auth(admin_token))
-    ).status_code == 422
-    assert (
-        await client.get("/api/v1/admin/audit-events?limit=1001", headers=_auth(admin_token))
+        await client.get(
+            "/api/v1/admin/audit-events?limit=0", headers=_auth(admin_token)
+        )
     ).status_code == 422
     assert (
         await client.get(
-            "/api/v1/admin/audit-events?event_type=" + "x" * 121, headers=_auth(admin_token)
+            "/api/v1/admin/audit-events?limit=1001", headers=_auth(admin_token)
+        )
+    ).status_code == 422
+    assert (
+        await client.get(
+            "/api/v1/admin/audit-events?event_type=" + "x" * 121,
+            headers=_auth(admin_token),
         )
     ).status_code == 422
 
@@ -669,14 +734,34 @@ async def test_cookie_activity_returns_only_the_three_tracked_types(
 ) -> None:
     await _seed_events(
         session_factory,
-        ("cookie.consent.accepted", _ACTOR_ONE, "198.51.100.1", {"action": "accepted"}, timedelta(minutes=4)),
-        ("cookie.consent.declined", _ACTOR_ONE, "198.51.100.1", {"action": "declined"}, timedelta(minutes=3)),
-        ("client.activity", _ACTOR_ONE, "198.51.100.1", {"page": "/x"}, timedelta(minutes=2)),
+        (
+            "cookie.consent.accepted",
+            _ACTOR_ONE,
+            "198.51.100.1",
+            {"action": "accepted"},
+            timedelta(minutes=4),
+        ),
+        (
+            "cookie.consent.declined",
+            _ACTOR_ONE,
+            "198.51.100.1",
+            {"action": "declined"},
+            timedelta(minutes=3),
+        ),
+        (
+            "client.activity",
+            _ACTOR_ONE,
+            "198.51.100.1",
+            {"page": "/x"},
+            timedelta(minutes=2),
+        ),
         ("http.request", _ACTOR_ONE, "198.51.100.1", {}, timedelta(minutes=1)),
         ("auth.login.success", _ACTOR_ONE, "198.51.100.1", {}, timedelta(0)),
     )
 
-    response = await client.get("/api/v1/admin/cookie-activity", headers=_auth(admin_token))
+    response = await client.get(
+        "/api/v1/admin/cookie-activity", headers=_auth(admin_token)
+    )
 
     assert response.status_code == 200
     body = response.json()
@@ -697,7 +782,9 @@ async def test_cookie_activity_returns_only_the_three_tracked_types(
 
 
 @pytest.mark.asyncio
-async def test_cookie_activity_filters_by_actor(client, admin_token, session_factory) -> None:
+async def test_cookie_activity_filters_by_actor(
+    client, admin_token, session_factory
+) -> None:
     await _seed_events(
         session_factory,
         ("client.activity", _ACTOR_ONE, "198.51.100.1", {}, timedelta(minutes=2)),
@@ -705,7 +792,8 @@ async def test_cookie_activity_filters_by_actor(client, admin_token, session_fac
     )
 
     response = await client.get(
-        f"/api/v1/admin/cookie-activity?actor_user_id={_ACTOR_TWO}", headers=_auth(admin_token)
+        f"/api/v1/admin/cookie-activity?actor_user_id={_ACTOR_TWO}",
+        headers=_auth(admin_token),
     )
 
     assert response.json()["count"] == 1
@@ -715,8 +803,12 @@ async def test_cookie_activity_filters_by_actor(client, admin_token, session_fac
 @pytest.mark.asyncio
 async def test_cookie_activity_limit_and_validation(client, admin_token) -> None:
     assert (
-        await client.get("/api/v1/admin/cookie-activity?limit=0", headers=_auth(admin_token))
+        await client.get(
+            "/api/v1/admin/cookie-activity?limit=0", headers=_auth(admin_token)
+        )
     ).status_code == 422
     assert (
-        await client.get("/api/v1/admin/cookie-activity?limit=1001", headers=_auth(admin_token))
+        await client.get(
+            "/api/v1/admin/cookie-activity?limit=1001", headers=_auth(admin_token)
+        )
     ).status_code == 422

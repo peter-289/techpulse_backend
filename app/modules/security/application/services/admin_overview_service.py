@@ -30,6 +30,10 @@ async def build_admin_overview(session: AsyncSession, *, days: int = 30) -> dict
     scans_failed = await _count(session, SecurityScanReportModel, SecurityScanReportModel.status.in_(['failed', 'error']))
     users_total = await _count(session, User)
     users_active = await _count(session, User, User.status == UserStatus.VERIFIED)
+    software_packages = await _count(session, SoftwareModel)
+    software_versions = await _count(session, SoftwareVersionModel)
+    published_versions = await _count(session, SoftwareVersionModel, SoftwareVersionModel.status == VersionStatus.PUBLISHED)
+    total_downloads = int(await session.scalar(select(func.coalesce(func.sum(SoftwareModel.download_count), 0))) or 0)
     return {
         'range_days': days,
         'users': {
@@ -39,11 +43,11 @@ async def build_admin_overview(session: AsyncSession, *, days: int = 30) -> dict
             'admins': await _count(session, User, User.role == RoleEnum.ADMIN),
             'new': await _count(session, User, User.created_at >= since),
         },
-        'software_packages': await _count(session, SoftwareModel),
-        'software_versions': await _count(session, SoftwareVersionModel),
-        'published_versions': await _count(session, SoftwareVersionModel, SoftwareVersionModel.status == VersionStatus.PUBLISHED),
+        'software_packages': software_packages,
+        'software_versions': software_versions,
+        'published_versions': published_versions,
         'artifacts': await _count(session, SoftwareArtifactModel),
-        'downloads': int(await session.scalar(select(func.coalesce(func.sum(SoftwareModel.download_count), 0))) or 0),
+        'downloads': total_downloads,
         'scans': {'total': scan_total, 'successful': scans_clean, 'failed': scans_failed},
         'security_alerts': {
             'total': await _count(session, SecurityAlert),
@@ -54,4 +58,7 @@ async def build_admin_overview(session: AsyncSession, *, days: int = 30) -> dict
         # nested groups provide a clearer contract for new admin consumers.
         'total_users': users_total,
         'verified_users': users_active,
+        'total_packages': software_packages,
+        'total_versions': software_versions,
+        'total_downloads': total_downloads,
     }

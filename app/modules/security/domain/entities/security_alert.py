@@ -20,22 +20,22 @@ build an alert without one and why the repository returns the saved entity.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from app.modules.shared.enums import AlertRuleCode, AlertSeverity
 from app.modules.security.domain.exceptions import AlertAlreadyAcknowledgedError
+from app.modules.shared.enums import AlertRuleCode, AlertSeverity
 
 
 def utc_now() -> datetime:
     """Return the current time in UTC as a timezone-aware value."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _ensure_utc(value: datetime) -> datetime:
     """Coerce a naive datetime to UTC and normalize aware ones to UTC."""
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 @dataclass(slots=True)
@@ -79,7 +79,7 @@ class SecurityAlert:
         actor_user_id: str | None = None,
         ip_address: str | None = None,
         raised_at: datetime | None = None,
-    ) -> "SecurityAlert":
+    ) -> SecurityAlert:
         """Raise a new, unacknowledged alert.
 
         Named ``raise_alert`` rather than ``create`` because an alert is a

@@ -1,41 +1,52 @@
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-
-from app.modules.shared.enums import ArtifactStatus, SoftwareStatus, SoftwareVisibility, AccessType
-from app.modules.software_management.domain.exceptions import InvalidStateTransitionError, SoftwareNotFoundError
-from app.modules.software_management.domain.value_objects import SemVer
+from app.modules.shared.enums import (
+    AccessType,
+    ArtifactStatus,
+    SoftwareStatus,
+    SoftwareVisibility,
+)
+from app.modules.shared.root_aggregate import AggregateRoot
 from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.domain.entities.version import Version
-from app.modules.software_management.domain.value_objects.value_objects import Currency, Money
-from app.modules.shared.root_aggregate import AggregateRoot
 from app.modules.software_management.domain.events import (
     ArtifactAddedToVersion,
-    SoftwareDownloadedEvent,
     SoftwareAccessPolicyUpdatedEvent,
     SoftwareArchivedEvent,
-    SoftwarePriceUpdatedEvent,
     SoftwareDeletedEvent,
-    SoftwareVisibilityUpdatedEvent,
+    SoftwareDownloadedEvent,
+    SoftwarePriceUpdatedEvent,
     SoftwarePublishedEvent,
     SoftwareRestoredEvent,
+    SoftwareVisibilityUpdatedEvent,
     VersionAddedEvent,
+    VersionArchivedEvent,
     VersionDeprecatedEvent,
     VersionPublishedEvent,
     VersionRemovedEvent,
     VersionRevokedEvent,
-    VersionArchivedEvent,
+)
+from app.modules.software_management.domain.exceptions import (
+    InvalidStateTransitionError,
+    SoftwareNotFoundError,
+)
+from app.modules.software_management.domain.value_objects import SemVer
+from app.modules.software_management.domain.value_objects.value_objects import (
+    Currency,
+    Money,
 )
 
+
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _ensure_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 @dataclass(slots=True)
@@ -50,7 +61,7 @@ class Software(AggregateRoot):
     status: SoftwareStatus = SoftwareStatus.DRAFT
     visibility: SoftwareVisibility = SoftwareVisibility.PUBLIC
     access_type: AccessType = AccessType.FREE
-    
+
     versions: list[Version] = field(default_factory=list)
 
     created_at: datetime = field(default_factory=utc_now)
@@ -59,8 +70,6 @@ class Software(AggregateRoot):
 
     deleted_by: UUID | None = None
     deleted_at: datetime | None = None
-
-   
 
     @classmethod
     def create(
@@ -80,8 +89,9 @@ class Software(AggregateRoot):
         object internally from primitive values.
         """
         price = Money(amount_cents=price_cents, currency=Currency(code=currency))
-        access_type = (AccessType.FREE if price.amount_cents == 0 else AccessType.PURCHASE_REQUIRED)
-
+        access_type = (
+            AccessType.FREE if price.amount_cents == 0 else AccessType.PURCHASE_REQUIRED
+        )
 
         return cls(
             id=uuid4(),
@@ -99,7 +109,6 @@ class Software(AggregateRoot):
         self.created_at = _ensure_utc(self.created_at)
         self.updated_at = _ensure_utc(self.updated_at)
 
-
     # Check if a software is modifiable.
     def _ensure_modifiable(self) -> None:
         """Guard that blocks state-changing commands when the aggregate is not modifiable.
@@ -111,7 +120,6 @@ class Software(AggregateRoot):
                 "Software must be ACTIVE to be modifiable."
             )
 
-
     # === PRICING MANAGEMENT ===
     def update_pricing(self, *, price_cents: int, currency: str) -> None:
         """Update the pricing of the software.
@@ -121,19 +129,18 @@ class Software(AggregateRoot):
         """
         self._ensure_modifiable()
         normalized = max(price_cents, 0)
-        old_price = self.price
+        old_price = self.price.amount_cents
         self.price = Money(amount_cents=normalized, currency=Currency(code=currency))
         self._touch()
 
         self._record_event(
             SoftwarePriceUpdatedEvent(
                 old_price=old_price,
-                new_price=self.price,
+                new_price=self.price.amount_cents,
                 aggregate_id=self.id,
                 actor_id=self.owner_id,
             )
         )
-
 
     # == SOFTWARE MANAGEMENT ===
     def rename(self, name: str) -> None:
@@ -143,7 +150,7 @@ class Software(AggregateRoot):
             raise InvalidStateTransitionError("Name required.")
         self.name = name.strip()
         self._touch()
-        
+
     def update_description(self, description: str) -> None:
         """Update the description of the software."""
         self._ensure_modifiable()
@@ -157,7 +164,7 @@ class Software(AggregateRoot):
         self._ensure_modifiable()
         self.visibility = visibility
         self._touch()
-        
+
         # Emit an event.
         self._record_event(
             SoftwareVisibilityUpdatedEvent(
@@ -168,7 +175,6 @@ class Software(AggregateRoot):
             )
         )
 
-        
     def publish(self) -> None:
         """Publish the software."""
         if self.status == SoftwareStatus.ACTIVE:
@@ -187,10 +193,10 @@ class Software(AggregateRoot):
 
     def mark_deleted(self, *, actor_id: UUID) -> None:
         """Mark the software as deleted.
-           Deleted software is not modifiable and cannot be published."""
+        Deleted software is not modifiable and cannot be published."""
         self._ensure_modifiable()
 
-        deleted_at = datetime.now(timezone.utc)
+        deleted_at = datetime.now(UTC)
         self.status = SoftwareStatus.DELETED
         self.deleted_at = deleted_at
         self.deleted_by = actor_id
@@ -206,8 +212,8 @@ class Software(AggregateRoot):
         )
 
     def archive(self) -> None:
-        """Archive the software. 
-           Archived software is not modifiable and cannot be published."""
+        """Archive the software.
+        Archived software is not modifiable and cannot be published."""
         if self.status == SoftwareStatus.ARCHIVED:
             return
         self._ensure_modifiable()
@@ -221,6 +227,15 @@ class Software(AggregateRoot):
                 actor_id=self.owner_id,
             )
         )
+
+    def suspend(self) -> None:
+        """Temporarily remove a package from active marketplace operation."""
+        if self.status == SoftwareStatus.SUSPENDED:
+            return
+        if self.status in {SoftwareStatus.DELETED, SoftwareStatus.ARCHIVED}:
+            raise InvalidStateTransitionError("Archived or deleted software cannot be suspended.")
+        self.status = SoftwareStatus.SUSPENDED
+        self._touch()
 
     def restore(self) -> None:
         """Restore the software from ARCHIVED or DELETED state.
@@ -249,11 +264,10 @@ class Software(AggregateRoot):
             SoftwareRestoredEvent(
                 software_id=self.id,
                 aggregate_id=self.id,
-                actor_id=self.owner_id,    
+                actor_id=self.owner_id,
             )
         )
 
-    
     def change_access_policy(self, access_type: AccessType) -> None:
         """Change the access policy of the software."""
         self._ensure_modifiable()
@@ -267,7 +281,6 @@ class Software(AggregateRoot):
                 actor_id=self.owner_id,
             )
         )
-    
 
     # === VERSION MANAGEMENT ===
     def add_version(self, version: Version) -> None:
@@ -276,7 +289,9 @@ class Software(AggregateRoot):
         if version.software_id != self.id:
             raise InvalidStateTransitionError("Version/software ownership mismatch.")
         if any(item.number == version.number for item in self.versions):
-            raise InvalidStateTransitionError(f"Version {version.number} already exists.")
+            raise InvalidStateTransitionError(
+                f"Version {version.number} already exists."
+            )
         self.versions.append(version)
         self._touch()
         # Emit an event DomainEvent
@@ -308,7 +323,9 @@ class Software(AggregateRoot):
                 "Artifact cannot be attached until its malware scan succeeds."
             )
         if version.software_id != self.id:
-            raise InvalidStateTransitionError("Version does not belong to this software.")
+            raise InvalidStateTransitionError(
+                "Version does not belong to this software."
+            )
         version.add_artifact(artifact)
         self._record_event(
             ArtifactAddedToVersion(
@@ -370,7 +387,6 @@ class Software(AggregateRoot):
                 actor_id=self.owner_id,
             )
         )
-        
 
     def deprecate_version(self, version_id: UUID) -> None:
         """Deprecate a version of the software."""
@@ -380,7 +396,7 @@ class Software(AggregateRoot):
         # Emit an event DomainEvent
         self._record_event(
             VersionDeprecatedEvent(
-                deprecated_at=datetime.now(timezone.utc),
+                deprecated_at=datetime.now(UTC),
                 software_id=self.id,
                 version_id=version_id,
                 aggregate_id=self.id,
@@ -396,7 +412,7 @@ class Software(AggregateRoot):
         # Emit an event DomainEvent
         self._record_event(
             VersionRevokedEvent(
-                revoked_at=datetime.now(timezone.utc),
+                revoked_at=datetime.now(UTC),
                 version_id=version_id,
                 software_id=self.id,
                 aggregate_id=self.id,
@@ -411,14 +427,14 @@ class Software(AggregateRoot):
         self._touch()
         self._record_event(
             VersionArchivedEvent(
-                archived_at=datetime.now(timezone.utc),
+                archived_at=datetime.now(UTC),
                 version_id=version_id,
                 software_id=self.id,
                 aggregate_id=self.id,
                 actor_id=self.owner_id,
             )
         )
-    
+
     def remove_version(self, version_id: UUID) -> None:
         """Remove a version of the software."""
         self._ensure_modifiable()
@@ -428,7 +444,7 @@ class Software(AggregateRoot):
         # Emit an event DomainEvent
         self._record_event(
             VersionRemovedEvent(
-                removed_at=datetime.now(timezone.utc),
+                removed_at=datetime.now(UTC),
                 software_id=self.id,
                 version_id=version_id,
                 aggregate_id=self.id,
@@ -491,7 +507,6 @@ class Software(AggregateRoot):
         """Return all versions that are published."""
         return [v for v in self.versions if v.is_published()]
 
-
     def increment_download_count(self) -> None:
         """Record a successful download.
 
@@ -509,22 +524,14 @@ class Software(AggregateRoot):
                 aggregate_id=self.id,
                 actor_id=self.owner_id,
                 occurred_at=utc_now(),
-        ))
+            )
+        )
 
-   
     # === Compatibility layer ===
     # Internal code may call these query helpers; keep them side-effect free.
     def is_publicly_visible(self) -> bool:
         return self.is_public()
 
-
     def _touch(self) -> None:
         """Update the updated_at timestamp to the current UTC time."""
         self.updated_at = utc_now()
-
-
-
-
-
-
-

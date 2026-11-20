@@ -119,6 +119,27 @@ class SoftwareService:
         async with self._uow.read_only():
             return await self._uow.software_repo.list_all(limit=limit, offset=offset)
 
+    async def review_admin(self, *, software_id: UUID, action: str, actor_id: UUID) -> Software:
+        """Apply an administrator moderation decision through the aggregate."""
+        software = await self.get(software_id)
+        normalized = action.strip().lower()
+        if normalized == 'approve':
+            software.publish()
+        elif normalized in {'reject', 'archive'}:
+            software.archive()
+        elif normalized in {'quarantine', 'suspend'}:
+            software.suspend()
+        elif normalized == 'restore':
+            software.restore()
+        elif normalized == 'delete':
+            software.mark_deleted(actor_id=actor_id)
+        else:
+            raise SoftwareDomainError(f'Unsupported moderation action: {action}')
+        async with self._uow:
+            saved = await self._uow.software_repo.save(software)
+        await self._dispatch_events(software)
+        return software
+
     async def summary_for_user(self, user_id: UUID) -> tuple[int, int, int, int]:
         async with self._uow.read_only():
             return await self._uow.software_repo.summary_owned(user_id)

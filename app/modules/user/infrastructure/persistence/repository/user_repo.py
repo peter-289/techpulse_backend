@@ -99,7 +99,7 @@ class SQLAlchemyUserRepository:
             logger.warning("Administrator count failed: %s", exc, exc_info=True)
             raise UserRepositoryUnavailableError("User storage unavailable") from exc
 
-    async def list_users(self, limit: int = 100, before_id: str | None = None) -> list[User]:
+    async def list_users(self, limit: int = 100, before_id: str | None = None, search: str | None = None, role: RoleEnum | None = None, status: UserStatus | None = None) -> list[User]:
         """Return a page of accounts, highest id first.
 
         Keyset pagination on the primary key. The previous signature also
@@ -108,9 +108,16 @@ class SQLAlchemyUserRepository:
         paginating the same listing cannot disagree with each other.
         """
         limit = max(1, min(int(limit), _MAX_PAGE_SIZE))
-        stmt = select(UserModel).order_by(UserModel.id.desc()).limit(limit)
+        stmt = select(UserModel).order_by(UserModel.created_at.desc()).limit(limit)
         if before_id is not None:
             stmt = stmt.where(UserModel.id < before_id)
+        if search:
+            term = f"%{search.strip()}%"
+            stmt = stmt.where(or_(UserModel.username.ilike(term), UserModel.email.ilike(term), UserModel.full_name.ilike(term)))
+        if role is not None:
+            stmt = stmt.where(UserModel.role == role)
+        if status is not None:
+            stmt = stmt.where(UserModel.status == status)
         try:
             result = await self.db.execute(stmt)
         except SQLAlchemyError as exc:

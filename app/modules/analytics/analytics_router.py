@@ -3,14 +3,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.security.application.services.audit_service import AuditService
 from app.modules.security.dependencies import (
     CurrentUser,
     get_abuse_protection,
     get_audit_service,
     get_current_user,
 )
-from app.modules.security.abuse_protection import AbuseProtection
-from app.modules.security.application.services.audit_service import AuditService
 from app.modules.shared.enums import CookieConsent
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
@@ -35,6 +35,7 @@ router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
 # catches it: `analytics_router.py` sits at its context root, so it is classified
 # by none of the eight layer rules.
 
+
 class AnalyticsEventRequest(BaseModel):
     event_type: str = Field(..., pattern="^(cookie_consent|user_activity)$")
     action: str = Field(..., min_length=1, max_length=80)
@@ -50,7 +51,7 @@ def _safe_metadata(raw: dict | None) -> dict:
     for key, value in raw.items():
         key_str = str(key)[:80]
         if isinstance(value, (str, int, float, bool)) or value is None:
-           safe[key_str] = value
+            safe[key_str] = value
         else:
             safe[key_str] = str(value)[:500]
     return safe
@@ -66,7 +67,10 @@ async def capture_analytics_event(
 ):
     is_cookie_event = payload.event_type == "cookie_consent"
     action = payload.action.lower()
-    if is_cookie_event and action not in [CookieConsent.ACCEPTED, CookieConsent.DECLINED]:
+    if is_cookie_event and action not in [
+        CookieConsent.ACCEPTED,
+        CookieConsent.DECLINED,
+    ]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cookie consent action must be accepted or declined.",

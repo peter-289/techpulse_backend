@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techpulse.example/schemas/scanner/report-1.0.0.json",
+  "title": "Techpulse scanner report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "job_id", "submission_id", "binary", "scanner", "verdict", "risk_score", "reasons", "static_findings", "behavior_summary", "limits_hit", "events_dropped", "integrity_notes", "timings", "telemetry_ref", "signature"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0.0"},
+    "job_id": {"type": "string", "format": "uuid"},
+    "submission_id": {"type": "string", "format": "uuid"},
+    "binary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sha256", "size", "detected_type"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+        "size": {"type": "integer", "minimum": 1, "maximum": 5368709120},
+        "detected_type": {"type": "string", "minLength": 1, "maxLength": 128}
+      }
+    },
+    "scanner": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "rules_version", "model_version", "base_image_id"],
+      "properties": {
+        "version": {"type": "string", "maxLength": 128},
+        "rules_version": {"type": "string", "maxLength": 128},
+        "model_version": {"type": ["string", "null"], "maxLength": 128},
+        "base_image_id": {"type": "string", "maxLength": 256}
+      }
+    },
+    "verdict": {"type": "string", "enum": ["Safe", "Suspicious", "Malicious"]},
+    "risk_score": {"type": "integer", "minimum": 0, "maximum": 100},
+    "reasons": {
+      "type": "array", "maxItems": 256,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["rule_id", "severity", "short_text", "evidence_refs"],
+        "properties": {
+          "rule_id": {"type": "string", "maxLength": 128},
+          "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
+          "short_text": {"type": "string", "maxLength": 512},
+          "evidence_refs": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}}
+        }
+      }
+    },
+    "static_findings": {"type": "array", "maxItems": 512, "items": {"type": "object", "additionalProperties": false, "required": ["rule_id", "severity"], "properties": {"rule_id": {"type": "string", "maxLength": 128}, "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]}, "summary": {"type": "string", "maxLength": 512}}}},
+    "behavior_summary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["network_attempts", "files_written_or_modified", "processes_spawned", "persistence_attempts", "privilege_related_events"],
+      "properties": {
+        "network_attempts": {"type": "integer", "minimum": 0},
+        "files_written_or_modified": {"type": "integer", "minimum": 0},
+        "processes_spawned": {"type": "integer", "minimum": 0},
+        "persistence_attempts": {"type": "integer", "minimum": 0},
+        "privilege_related_events": {"type": "integer", "minimum": 0}
+      }
+    },
+    "limits_hit": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 128}},
+    "events_dropped": {"type": "integer", "minimum": 0},
+    "integrity_notes": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}},
+    "timings": {"type": "object", "additionalProperties": false, "required": ["queued_ms", "provisioning_ms", "execution_ms", "analysis_ms", "total_ms"], "properties": {"queued_ms": {"type": "integer", "minimum": 0}, "provisioning_ms": {"type": "integer", "minimum": 0}, "execution_ms": {"type": "integer", "minimum": 0}, "analysis_ms": {"type": "integer", "minimum": 0}, "total_ms": {"type": "integer", "minimum": 0}}},
+    "telemetry_ref": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"}
+  }
+}

@@ -1,39 +1,47 @@
-from pathlib import Path
 import json
 import logging
+from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request, Response, status
-from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import HTMLResponse
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.authentication.auth_service import AuthService
-from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.modules.user.schema.user_schema import ProfileResponse
-from app.modules.shared.dependencies import get_db
-from app.modules.security.dependencies import get_abuse_protection
 from app.core.config import settings
+from app.infrastructure.database.unit_of_work import UnitOfWork
+from app.modules.authentication.auth_service import AuthService
 from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.security.dependencies import get_abuse_protection
+from app.modules.shared.dependencies import get_db
+from app.modules.user.schema.user_schema import ProfileResponse
 
-router = APIRouter(
-    prefix="/api/v1/auth",
-    tags=["Authentication"]
-
-)
+router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
 # === Configure logging ===
 logger = logging.getLogger(__name__)
 
+
 # Get auth service
 def get_service(
-        session: AsyncSession = Depends(get_db), 
-        abuse: AbuseProtection=Depends(get_abuse_protection)
-    )->AuthService:
+    session: AsyncSession = Depends(get_db),
+    abuse: AbuseProtection = Depends(get_abuse_protection),
+) -> AuthService:
     uow = UnitOfWork(session=session)
     return AuthService(uow=uow, abuse_protection=abuse)
 
 
-def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
+def _set_auth_cookies(
+    response: Response, access_token: str, refresh_token: str
+) -> None:
     access_max_age = settings.LOGIN_TOKEN_EXPIRE_MINUTES * 60
     refresh_max_age = settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60
 
@@ -58,6 +66,7 @@ def _set_auth_cookies(response: Response, access_token: str, refresh_token: str)
         domain=settings.COOKIE_DOMAIN,
     )
 
+
 def _clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(
         key=settings.ACCESS_COOKIE_NAME,
@@ -70,6 +79,7 @@ def _clear_auth_cookies(response: Response) -> None:
         domain=settings.COOKIE_DOMAIN,
     )
 
+
 # Login route
 @router.post("/login", response_model=ProfileResponse, status_code=200)
 async def login(
@@ -78,10 +88,9 @@ async def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     service: AuthService = Depends(get_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
-      ):
+):
     username = (form_data.username or "").strip()
     password = form_data.password
-    
 
     user_agent = request.headers.get("user-agent") if request else None
     # Must go through get_client_ip() so the brute-force limiter is keyed the
@@ -90,15 +99,13 @@ async def login(
     # balancer every user shares one bucket and a single attacker can lock out
     # login for everyone.
     ip_address = abuse.get_client_ip(request)
-    
+
     user, access_token, refresh_token = await service.login(
         username,
         password,
         ip_address,
         user_agent,
     )
-    
-
 
     request.state.audit_actor_user_id = user.id
     # Set cookies
@@ -122,6 +129,7 @@ async def login(
         payload["access_token"] = access_token
     return payload
 
+
 # Logout route
 @router.post("/refresh", response_model=ProfileResponse, status_code=200)
 async def refresh_session(
@@ -130,12 +138,16 @@ async def refresh_session(
     service: AuthService = Depends(get_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
-    
+
     # Get refresh token from cookie
-    has_access_cookie = bool(request.cookies.get(settings.ACCESS_COOKIE_NAME)) if request else False
-    #print(has_access_cookie)
-    refresh_token = request.cookies.get(settings.REFRESH_COOKIE_NAME) if request else None
-    #print("REFRESH TOKEN:", refresh_token)
+    has_access_cookie = (
+        bool(request.cookies.get(settings.ACCESS_COOKIE_NAME)) if request else False
+    )
+    # print(has_access_cookie)
+    refresh_token = (
+        request.cookies.get(settings.REFRESH_COOKIE_NAME) if request else None
+    )
+    # print("REFRESH TOKEN:", refresh_token)
     logger.info(
         "[auth.refresh] origin=%s has_access_cookie=%s has_refresh_cookie=%s",
         request.headers.get("origin"),
@@ -143,7 +155,9 @@ async def refresh_session(
         bool(refresh_token),
     )
     if not refresh_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing refresh token")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing refresh token"
+        )
 
     user_agent = request.headers.get("user-agent") if request else None
     # Same reason as login: keep refresh throttling keyed consistently.
@@ -175,11 +189,13 @@ async def logout(
     response: Response,
     service: AuthService = Depends(get_service),
 ):
-    refresh_token = request.cookies.get(settings.REFRESH_COOKIE_NAME) if request else None
+    refresh_token = (
+        request.cookies.get(settings.REFRESH_COOKIE_NAME) if request else None
+    )
     if refresh_token:
         await service.revoke_session(refresh_token=refresh_token)
     _clear_auth_cookies(response)
-    return None
+
 
 # Verify route
 @router.get("/verify", status_code=200)
@@ -203,11 +219,16 @@ def verify_page():
         / "verification_page.html"
     )
     html = template_path.read_text(encoding="utf-8")
-    frontend_origins = [origin.strip() for origin in settings.FRONTEND_URL.split(",") if origin.strip()]
-    login_base_url = (frontend_origins[0] if frontend_origins else "http://localhost:3000").rstrip("/")
+    frontend_origins = [
+        origin.strip() for origin in settings.FRONTEND_URL.split(",") if origin.strip()
+    ]
+    login_base_url = (
+        frontend_origins[0] if frontend_origins else "http://localhost:3000"
+    ).rstrip("/")
     login_url = f"{login_base_url}/?page=login"
     html = html.replace("__LOGIN_URL_JSON__", json.dumps(login_url))
     return HTMLResponse(content=html)
+
 
 # Password reset routes
 @router.post("/password-reset/requests", status_code=200)
@@ -216,10 +237,13 @@ async def request_password_reset(
     background_tasks: BackgroundTasks,
     email: str = Form(...),
     service: AuthService = Depends(get_service),
-    abuse: AbuseProtection = Depends(get_abuse_protection)
+    abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
-    detail = await service.request_password_reset(email=email, background_tasks=background_tasks)
+    detail = await service.request_password_reset(
+        email=email, background_tasks=background_tasks
+    )
     return {"detail": detail}
+
 
 # Password reset confirmation route
 @router.post("/password-reset/confirm", status_code=200)
@@ -229,7 +253,7 @@ async def confirm_password_reset(
     new_password: str = Form(...),
     confirm_password: str = Form(...),
     service: AuthService = Depends(get_service),
-    abuse: AbuseProtection = Depends(get_abuse_protection)
+    abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
 
     user = await service.reset_password(
@@ -237,8 +261,9 @@ async def confirm_password_reset(
         new_password=new_password,
         confirm_password=confirm_password,
     )
-   
+
     return {"detail": "Password reset successful"}
+
 
 # Password reset page
 @router.get("/password-reset/page", response_class=HTMLResponse, status_code=200)
@@ -252,8 +277,12 @@ def password_reset_page(token: str):
         / "password_reset_page.html"
     )
     html = template_path.read_text(encoding="utf-8")
-    frontend_origins = [origin.strip() for origin in settings.FRONTEND_URL.split(",") if origin.strip()]
-    login_base_url = (frontend_origins[0] if frontend_origins else "http://localhost:3000").rstrip("/")
+    frontend_origins = [
+        origin.strip() for origin in settings.FRONTEND_URL.split(",") if origin.strip()
+    ]
+    login_base_url = (
+        frontend_origins[0] if frontend_origins else "http://localhost:3000"
+    ).rstrip("/")
     login_url = f"{login_base_url}/?page=login"
     html = html.replace("__TOKEN_JSON__", json.dumps(token)).replace(
         "__LOGIN_URL_JSON__", json.dumps(login_url)

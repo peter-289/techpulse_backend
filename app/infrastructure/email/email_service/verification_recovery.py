@@ -4,15 +4,15 @@ import random
 from datetime import datetime, timedelta
 
 from app.core.config import settings
+from app.infrastructure.database.db_setup import SessionLocal
+from app.infrastructure.database.unit_of_work import UnitOfWork
+from app.infrastructure.email.email_service.email_service import send_verification_email
 from app.modules.security.abuse_protection import AbuseProtection
 from app.modules.security.token_manager import TokenManager
-from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.infrastructure.database.db_setup import SessionLocal
-from app.infrastructure.email.email_service.email_service import send_verification_email
 from app.modules.shared.dependencies import get_redis
 
-
 logger = logging.getLogger(__name__)
+
 
 def get_token_manager() -> TokenManager:
     return TokenManager(abuse_protection=AbuseProtection(get_redis()))
@@ -30,7 +30,9 @@ def compute_recovery_delay_seconds(
     return max(1, int(random.uniform(0, cap)))
 
 
-async def mark_verification_email_sent(user_id: int, sent_at: datetime | None = None) -> None:
+async def mark_verification_email_sent(
+    user_id: str, sent_at: datetime | None = None
+) -> None:
     now = sent_at or datetime.utcnow()
     db = SessionLocal()
     try:
@@ -44,11 +46,11 @@ async def mark_verification_email_sent(user_id: int, sent_at: datetime | None = 
             user.record_verification_email_sent(now)
             await uow.user_repo.save(user)
     finally:
-       await db.close()
+        await db.close()
 
 
 async def mark_verification_email_failed(
-    user_id: int,
+    user_id: str,
     error_message: str,
     failed_at: datetime | None = None,
     override_retry_count: int | None = None,
@@ -82,7 +84,9 @@ async def mark_verification_email_failed(
 
 async def process_unverified_users_once() -> None:
     now = datetime.utcnow()
-    created_before = now - timedelta(seconds=settings.EMAIL_RECOVERY_ELIGIBLE_AGE_SECONDS)
+    created_before = now - timedelta(
+        seconds=settings.EMAIL_RECOVERY_ELIGIBLE_AGE_SECONDS
+    )
     candidates: list[dict[str, int | str]] = []
     db = SessionLocal()
     try:
@@ -105,7 +109,7 @@ async def process_unverified_users_once() -> None:
                 if not user.is_verified
             ]
     finally:
-       await db.close()
+        await db.close()
 
     if not candidates:
         return
@@ -133,7 +137,9 @@ async def process_unverified_users_once() -> None:
                 retry_count,
                 exc,
             )
-    logger.info("[recovery] Processed %s verification email candidate(s).", len(candidates))
+    logger.info(
+        "[recovery] Processed %s verification email candidate(s).", len(candidates)
+    )
 
 
 async def run_verification_recovery_loop(
@@ -160,9 +166,7 @@ async def run_verification_recovery_loop(
             await process_unverified_users_once()
 
         except Exception:
-            logger.exception(
-                "[recovery] iteration failed (will retry)"
-            )
+            logger.exception("[recovery] iteration failed (will retry)")
 
         # Wait between iterations OR shutdown
         try:
@@ -170,5 +174,5 @@ async def run_verification_recovery_loop(
                 stop_event.wait(),
                 timeout=settings.EMAIL_RECOVERY_INTERVAL_SECONDS,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             continue

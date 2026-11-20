@@ -5,7 +5,6 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -25,8 +24,8 @@ class Bucket:
 
 @dataclass(frozen=True)
 class RateLimitPolicy:
-    capacity: int  # 
-    refill_rate: float #
+    capacity: int
+    refill_rate: float
 
 
 def _policy_from_settings(limit: int, window_seconds: int) -> RateLimitPolicy:
@@ -35,14 +34,18 @@ def _policy_from_settings(limit: int, window_seconds: int) -> RateLimitPolicy:
     return RateLimitPolicy(capacity=safe_limit, refill_rate=safe_limit / safe_window)
 
 
-LOGIN_POLICY = _policy_from_settings(settings.AUTH_LOGIN_RATE_LIMIT, settings.AUTH_LOGIN_WINDOW_SECONDS)
+LOGIN_POLICY = _policy_from_settings(
+    settings.AUTH_LOGIN_RATE_LIMIT, settings.AUTH_LOGIN_WINDOW_SECONDS
+)
 REGISTRATION_POLICY = RateLimitPolicy(capacity=3, refill_rate=3 / 300)
 PASSWORD_RESET_POLICY = _policy_from_settings(
     settings.AUTH_PASSWORD_RESET_REQUEST_RATE_LIMIT,
     settings.AUTH_PASSWORD_RESET_REQUEST_WINDOW_SECONDS,
 )
 OTP_POLICY = RateLimitPolicy(capacity=1, refill_rate=1 / 3600)
-SESSION_POLICY = _policy_from_settings(settings.AUTH_REFRESH_RATE_LIMIT, settings.AUTH_REFRESH_WINDOW_SECONDS)
+SESSION_POLICY = _policy_from_settings(
+    settings.AUTH_REFRESH_RATE_LIMIT, settings.AUTH_REFRESH_WINDOW_SECONDS
+)
 DOWNLOAD_POLICY = RateLimitPolicy(capacity=1, refill_rate=1 / 30)
 
 # Upper bound for the in-process fallback buckets, so a long-running process
@@ -51,14 +54,14 @@ _MEMORY_BUCKET_LIMIT = 10_000
 
 
 class AbuseProtection:
-    def __init__(self, redis_client: Optional[Redis]) -> None:
+    def __init__(self, redis_client: Redis | None) -> None:
         self._redis = redis_client
         self._memory_buckets: dict[str, Bucket] = {}
         self._one_time_memory: dict[str, int] = {}
         self._lock = threading.Lock()
 
     @property
-    def redis_client(self) -> Optional[Redis]:
+    def redis_client(self) -> Redis | None:
         return self._redis
 
     def _evict_expired(self, now: float) -> None:
@@ -66,7 +69,11 @@ class AbuseProtection:
 
         Caller must hold ``self._lock``.
         """
-        stale = [key for key, expires_at in self._one_time_memory.items() if expires_at <= now]
+        stale = [
+            key
+            for key, expires_at in self._one_time_memory.items()
+            if expires_at <= now
+        ]
         for key in stale:
             del self._one_time_memory[key]
 
@@ -163,33 +170,46 @@ class AbuseProtection:
     async def guard_login(self, ip: str, username: str) -> None:
         """Login rate limiter"""
         if not await self._allow(self._login_key(ip, username), LOGIN_POLICY):
-            raise TooManyRequestsError("Too many login attempts! Please try again later.")
+            raise TooManyRequestsError(
+                "Too many login attempts! Please try again later."
+            )
 
     async def guard_registration(self, ip: str) -> None:
         """Registration rate limiter"""
         if not await self._allow(self._registration_key(ip), REGISTRATION_POLICY):
-            raise TooManyRequestsError("Too many registration attempts! Please try again later.")
+            raise TooManyRequestsError(
+                "Too many registration attempts! Please try again later."
+            )
 
     async def guard_password_reset(self, email: str) -> None:
         """Password reset rate limiter"""
-        if not await self._allow(self._password_reset_key(email), PASSWORD_RESET_POLICY):
-            raise TooManyRequestsError("Too many password reset requests! Try again later.")
+        if not await self._allow(
+            self._password_reset_key(email), PASSWORD_RESET_POLICY
+        ):
+            raise TooManyRequestsError(
+                "Too many password reset requests! Try again later."
+            )
 
     async def guard_session_refresh(self, ip: str) -> None:
         """Session refresh rate limiter"""
         if not await self._allow(self._session_key(ip), SESSION_POLICY):
-            raise TooManyRequestsError("Too many session refresh requests! Please try again later.")
+            raise TooManyRequestsError(
+                "Too many session refresh requests! Please try again later."
+            )
 
     async def guard_otp_resend(self, email: str) -> None:
         """OTP resend rate limiter"""
         if not await self._allow(self._otp_key(email), OTP_POLICY):
-            raise TooManyRequestsError("Too many OTP resend requests! Please try again later.")
+            raise TooManyRequestsError(
+                "Too many OTP resend requests! Please try again later."
+            )
 
     async def guard_download(self, ip: str) -> None:
         """Downloads rate limiter"""
         if not await self._allow(self._download_key(ip), DOWNLOAD_POLICY):
-            raise TooManyRequestsError("Too many download requests! Please try again later")
-
+            raise TooManyRequestsError(
+                "Too many download requests! Please try again later"
+            )
 
     def _once_key(self, scope: str, identifier: str) -> str:
         return f"abuse.once:{scope}:{self._hash(identifier.lower())}"
@@ -207,7 +227,10 @@ class AbuseProtection:
                 # in-process dict here would make the guarantee per-worker, so a
                 # replayed token would be accepted by any other worker or replica.
                 # Fail closed instead: the user retries, which is recoverable.
-                logger.error("Redis acquire_once() failed, denying to preserve single-use guarantee: %s", exc)
+                logger.error(
+                    "Redis acquire_once() failed, denying to preserve single-use guarantee: %s",
+                    exc,
+                )
                 return False
 
         # No Redis configured at all (single-process dev/test). The in-process
@@ -236,13 +259,13 @@ class AbuseProtection:
         the only address the client cannot choose itself.
         """
         if settings.TRUST_PROXY_HEADERS:
-            x_forwarded_for: Optional[str] = request.headers.get("x-forwarded-for")
+            x_forwarded_for: str | None = request.headers.get("x-forwarded-for")
             if x_forwarded_for:
                 ip = x_forwarded_for.split(",")[0].strip()
                 if ip:
                     return ip
 
-            x_real_ip: Optional[str] = request.headers.get("x-real-ip")
+            x_real_ip: str | None = request.headers.get("x-real-ip")
             if x_real_ip:
                 return x_real_ip.strip()
 

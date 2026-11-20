@@ -18,10 +18,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import timedelta
 
-from app.modules.shared.enums import AlertRuleCode, AlertSeverity, AuditEventType
 from app.modules.security.domain.entities.audit_event import AuditEvent
 from app.modules.security.domain.entities.security_alert import SecurityAlert
 from app.modules.security.domain.ports.alert_thresholds import AlertThresholds
+from app.modules.shared.enums import AlertRuleCode, AlertSeverity, AuditEventType
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +102,7 @@ _FORBIDDEN_REQUEST_FLOOD = AlertRule(
     lookback=timedelta(0),
     dedup=timedelta(0),
     template=(
-        "{count} forbidden requests detected "
-        "in the last {lookback_minutes} minute(s)."
+        "{count} forbidden requests detected in the last {lookback_minutes} minute(s)."
     ),
 )
 
