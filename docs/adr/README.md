@@ -48,7 +48,7 @@ suite rather than by convention: a port may not silently default
 | 0025 | [Pin the Rust implementation choices](0025-scanner-rust-dependencies.md) | Accepted for design |
 | 0026 | [Use pull-based report retrieval in scanner API v1](0026-scanner-pull-based-report-retrieval.md) | Proposed |
 | 0027 | [Enforce detonation egress at the network layer](0027-scanner-egress-enforcement.md) | Proposed |
-| 0028 | [Preserve Safe-only publishing pending override clarification](0028-scanner-safe-only-publish-policy.md) | Proposed |
+| 0028 | [Preserve Safe-only publishing](0028-scanner-safe-only-publish-policy.md) | Accepted |
 
 ## Template
 
