@@ -130,12 +130,16 @@ Use the backend's environment-driven settings:
   fails. The backend currently calls its local environment `development`, not
   `dev`.
 
-`off` preserves current marketplace behavior and makes no scanner requests.
-`shadow` submits jobs and stores results but does not gate existing publication.
-`enforce` permits publication only for a verified Safe report matching the
-stored SHA-256. Production remains blocked by the default environment allow-list
-and also requires a real micro-VM backend and explicit human approval before
-enforcement is enabled.
+Target `off` behavior is no scanner requests and no scanner-driven change to
+publication. The current marketplace implementation holds uploads pending
+even in `off`, so it does not yet satisfy that target; this discrepancy is
+recorded in `completion-findings.md` and requires an explicit Gate 1 product
+decision rather than being treated as resolved.
+`shadow` submits jobs and stores results but does not gate existing
+publication. `enforce` permits publication only for a verified Safe report
+matching the stored SHA-256. Production remains blocked by the default
+environment allow-list and also requires a real micro-VM backend and
+explicit human approval before enforcement is enabled.
 
 Add these scan lifecycle values additively to artifact review state:
 `scan_pending`, `scanning`, `scan_failed`, `blocked_suspicious`, and

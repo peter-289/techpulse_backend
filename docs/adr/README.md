@@ -46,9 +46,15 @@ suite rather than by convention: a port may not silently default
 | 0023 | [Make deterministic rules authoritative](0023-scanner-authoritative-rules.md) | Accepted for design |
 | 0024 | [Start with Linux artifacts](0024-scanner-linux-scope.md) | Accepted for design |
 | 0025 | [Pin the Rust implementation choices](0025-scanner-rust-dependencies.md) | Accepted for design |
-| 0026 | [Use pull-based report retrieval in scanner API v1](0026-scanner-pull-based-report-retrieval.md) | Proposed |
+| 0026 | [Use pull-based report retrieval in scanner API v1](0026-scanner-pull-based-report-retrieval.md) | Accepted for design |
 | 0027 | [Enforce detonation egress at the network layer](0027-scanner-egress-enforcement.md) | Proposed |
 | 0028 | [Preserve Safe-only publishing](0028-scanner-safe-only-publish-policy.md) | Accepted |
+| 0029 | [Run each submission in a fresh guarded micro-VM](0029-scanner-fresh-guarded-runner.md) | Proposed |
+| 0030 | [Use a bounded guest protocol and host-verified telemetry](0030-scanner-guest-protocol-and-telemetry.md) | Proposed |
+| 0031 | [Constrain guest networking to an inert sinkhole](0031-scanner-network-sinkhole.md) | Proposed |
+| 0032 | [Keep verdicts deterministic, additive, and fail-closed](0032-scanner-verdict-scoring.md) | Proposed |
+| 0033 | [Sign reports with versioned KMS-backed keys](0033-scanner-report-signing-and-rotation.md) | Proposed |
+| 0034 | [Evaluate Kata without changing the Firecracker boundary](0034-scanner-kata-evaluation.md) | Proposed |
 
 ## Template
 
