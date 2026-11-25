@@ -4,7 +4,9 @@ info:
   version: 1.0.0
   description: >-
     Private, asynchronous contract between the marketplace and the external
-    scanner engine. Binary contents never travel through this API.
+    scanner engine. Binary contents never travel through this API. Version 1 is
+    pull-based: the marketplace polls job status and retrieves the signed report
+    from the private reports object store. The scanner never calls the marketplace.
 servers:
   - url: https://scanner.internal.example/v1
     description: Placeholder private endpoint; deployment supplies the real host.
@@ -66,30 +68,6 @@ paths:
               schema: { $ref: '#/components/schemas/ScanJobStatus' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
-  /callbacks/scan-results:
-    post:
-      operationId: receiveScanCallback
-      tags: [scan-jobs]
-      description: >-
-        This operation is implemented by the marketplace, not the engine. It is
-        listed here to keep the signed callback payload in the same contract.
-      security: [{ mutualTLS: [] }]
-      parameters:
-        - { name: X-Scan-Timestamp, in: header, required: true, schema: { type: string, format: date-time } }
-        - { name: X-Scan-Nonce, in: header, required: true, schema: { type: string, minLength: 16, maxLength: 128 } }
-        - { name: X-Scan-Signature, in: header, required: true, schema: { type: string, minLength: 16, maxLength: 256 } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/ScanCallback' }
-      responses:
-        '204': { description: Callback accepted or duplicate already applied. }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/ValidationError' }
-
 components:
   securitySchemes:
     mutualTLS:
@@ -111,7 +89,7 @@ components:
       description: Request rejected.
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
     Unauthorized:
-      description: mTLS or callback authentication failed.
+      description: mTLS authentication failed.
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
     Conflict:
       description: Idempotency or state conflict.
@@ -135,7 +113,7 @@ components:
     ScanJobRequest:
       type: object
       additionalProperties: false
-      required: [submission_id, object_key, expected_sha256, size_bytes, declared_type, callback_url]
+      required: [submission_id, object_key, expected_sha256, size_bytes, declared_type]
       properties:
         submission_id: { type: string, format: uuid }
         object_key: { type: string, minLength: 1, maxLength: 1024, pattern: '^[A-Za-z0-9/_:.=-]+$' }
@@ -143,7 +121,6 @@ components:
         size_bytes: { type: integer, minimum: 1, maximum: 5368709120 }
         declared_type: { type: string, minLength: 1, maxLength: 255 }
         priority: { type: integer, minimum: 0, maximum: 100, default: 50 }
-        callback_url: { type: string, format: uri, maxLength: 2048 }
         requested_profile: { type: string, minLength: 1, maxLength: 64, default: linux-default }
     ScanJobAccepted:
       type: object
@@ -157,6 +134,12 @@ components:
       type: object
       additionalProperties: false
       required: [job_id, submission_id, state, updated_at]
+      description: >-
+        The marketplace polls this resource. Once state is Completed, report_ref
+        is an opaque key in the private reports bucket and report_sha256 is the
+        digest of the signed report bytes. The marketplace reads that object
+        using its separate read-only reports-bucket role, then verifies its hash,
+        schema, signature, and binary hash before applying a verdict.
       properties:
         job_id: { type: string, format: uuid }
         submission_id: { type: string, format: uuid }
@@ -164,23 +147,16 @@ components:
         updated_at: { type: string, format: date-time }
         verdict: { $ref: '#/components/schemas/Verdict' }
         risk_score: { type: integer, minimum: 0, maximum: 100 }
-        report_ref: { type: string, maxLength: 1024 }
+        report_ref: { type: string, maxLength: 1024, pattern: '^[A-Za-z0-9/_:.=-]+$' }
         report_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
         failure_reason: { type: string, maxLength: 512 }
-    ScanCallback:
-      type: object
-      additionalProperties: false
-      required: [job_id, submission_id, state, timestamp, nonce]
-      properties:
-        job_id: { type: string, format: uuid }
-        submission_id: { type: string, format: uuid }
-        state: { $ref: '#/components/schemas/JobState' }
-        verdict: { $ref: '#/components/schemas/Verdict' }
-        risk_score: { type: integer, minimum: 0, maximum: 100 }
-        report_ref: { type: string, maxLength: 1024 }
-        report_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
-        timestamp: { type: string, format: date-time }
-        nonce: { type: string, minLength: 16, maxLength: 128 }
+      allOf:
+        - if:
+            properties:
+              state: { const: Completed }
+            required: [state]
+          then:
+            required: [verdict, risk_score, report_ref, report_sha256]
     JobState:
       type: string
       enum: [Received, Validating, Queued, Provisioning, Injecting, Executing, Collecting, Analyzing, Reporting, Completed, Rejected, Failed, TimedOut, Cancelled]

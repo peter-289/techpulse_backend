@@ -41,8 +41,10 @@ Implemented groundwork currently visible in the Rust sources:
   event kinds, a constructor-validated `SyscallEvent`, sandbox spec/telemetry
   structs, and `Sandbox` / `SandboxFactory` traits.
 - `scanner-schemas` has request and state/verdict types, with
-  `deny_unknown_fields` on the request. The report type is not represented
-  there.
+  `deny_unknown_fields` on the request. Its current request still requires
+  `callback_url`, which conflicts with the revised pull-based OpenAPI contract;
+  that Rust type must be synchronized after Gate 1 approval. The report type is
+  not represented there.
 - `scanner-sandbox` has a benign `MockSandbox` which emits a synthetic event
   and does not open or execute the referenced object. `SandboxGuard` is only a
   holder/take wrapper; it does not itself guarantee cleanup on drop.
@@ -189,14 +191,27 @@ severity, reason, error message, and requested/started/completed timestamps.
 Successful upload scans are written as `status=completed` and `verdict=clean`.
 The model does not currently store the versioned signed JSON report, report
 hash/signature, job ID, schema version, rule/model/image versions, risk score,
-events dropped, or callback replay data.
+events dropped, or signed-report payload.
 
 Suspicious and malicious behavior is therefore not represented as a distinct
 completed verdict today. The only current negative path is a scanner result
 with `is_clean=False`, which raises a domain error before persistence and
-prevents the upload from being created. The requested future mapping
-(`Safe` -> safe, `Suspicious`/`Malicious` -> review-specific blocked states,
-in-flight -> scanning, failures -> scan failed) is not yet implemented.
+prevents the upload from being created. The approved additive artifact-state
+mapping is:
+
+- Pending and in flight: `scan_pending` then `scanning`.
+- Verified Safe: eligible to become `active`; only this result may pass the
+  enforce-mode publish gate or receive a trust badge.
+- Suspicious: `blocked_suspicious`, unpublished and routed to an explicit admin
+  queue. An admin may approve with a reason, reject, or request a rescan.
+- Malicious: `rejected_malicious`, automatically rejected and unpublished.
+  An override requires a written reason, a second approver, and an audit record.
+- Scan error, timeout, invalid/unsupported input, or unverifiable report:
+  `scan_failed`. Unsupported platforms are rejected at the upload boundary with
+  a clear reason and never receive a Safe verdict.
+
+These are proposed artifact review states; implementation and their exact
+relationship to version status remain gated on design approval.
 
 ## Persistence and migrations
 
@@ -228,9 +243,10 @@ artifact/time, software/time, and status/verdict.
 
 There is no scan-job table. A future additive migration will need to preserve
 existing rows and introduce job idempotency, engine job ID, state, attempts,
-timestamps, errors, report reference/hash, callback replay protection, and
-feature-gated ownership of the state transition. No migration was added during
-this inspection gate.
+timestamps, errors, report reference/hash, and feature-gated ownership of the
+state transition. Version 1 uses polling, so callback nonce/replay columns are
+not needed for scanner results. No migration was added during this inspection
+gate.
 
 ## Storage and object-store finding
 
@@ -243,31 +259,39 @@ to a temporary sibling and atomically moved into place. Downloads are streamed
 through the backend after entitlement/access checks and are protected by an
 HMAC-signed URL.
 
-No S3, GCS, Azure Blob, private quarantine bucket, object versioning policy,
-KMS separation, or scanner read-only object-store credential was found.
-The future design must introduce a storage port and provider adapter without
-allowing the scanner to write to the published store.
+No cloud object store or private quarantine bucket is configured in this
+checkout. The selected design is AWS S3 with separate quarantine, reports, and
+published buckets, distinct KMS keys, Block Public Access, private endpoints,
+and centralized access logging. The scanner role is quarantine read-only,
+reports write-only, and has no published-store permission. The marketplace
+retains authority to publish only after report verification. Confirm the
+marketplace's actual hosting provider and primary region before provisioning;
+the Terraform skeleton is deferred until the design is approved.
 
-## Authentication, internal endpoints, and callbacks
+## Authentication, polling, and future webhook hardening
 
 Existing API authentication uses access cookies and bearer-token compatibility,
 with database-backed session revalidation. Role checks are implemented through
 the existing security dependencies. The current scanner/rescan endpoint is
 authenticated as a normal marketplace endpoint; there is no separate
-scanner-service principal, mTLS configuration, private callback listener,
-Ed25519 callback verification, nonce store, or replay window.
+scanner-service principal, mTLS configuration, or private scanner connection.
+Scanner API v1 is pull-based: the marketplace polls status over mTLS and reads
+the signed report from the private reports bucket. The scanner does not call
+into the marketplace, so scanner callback signature and replay handling are
+not part of v1.
 
 The payment webhook pattern described in the task is not present in this
 checkout of the backend. Payment-related exception classes and gateway test
 artifacts exist, but no registered payment webhook route or signature verifier
 was found under `app/`. The closest existing signing convention is the
-HMAC-SHA256 download URL signer, which is not suitable as a replacement for the
-required Ed25519 callback signature and must not be reused for that purpose.
-
-The future callback endpoint must be internal-only, authenticated by mTLS and
-validated with timestamp, nonce, signature, report hash, schema, and idempotent
-state transition checks. It must return quickly and defer any report fetch or
-heavy work to a durable worker.
+HMAC-SHA256 download URL signer and must not be reused as a webhook verifier.
+Build a reusable `webhook_security` module for future webhook consumers, without
+adding payment logic in this work. It must verify a signature over the capped
+raw body before parsing; enforce an approximately five-minute timestamp
+window; atomically reject reused nonces; process deliveries idempotently;
+compare signatures in constant time; return quickly after durable enqueue; and
+allow two active keys during rotation. Module implementation is deferred until
+after Gate 1 design approval.
 
 ## Background processing and reliability implications
 
@@ -279,9 +303,9 @@ process lifetime limitations for a scanner-grade job.
 
 The scanner integration therefore needs a separate durable job mechanism. The
 approved architecture requires the Python marketplace to submit an idempotent
-job after the upload transaction commits, reconcile missed callbacks, bound
-attempts and age, and fail closed on engine outage, timeout, malformed report,
-hash mismatch, signature failure, or schema mismatch.
+job after the upload transaction commits, poll/reconcile jobs, bound attempts
+and age, and fail closed on engine outage, timeout, malformed report, hash
+mismatch, signature failure, or schema mismatch.
 
 ## Security and fail-closed gaps to carry into design gate
 
@@ -296,8 +320,8 @@ applied in this gate:
    object store.
 6. There is no SHA-256 recheck after storage retrieval to defeat swap-after-
    check attacks.
-7. There is no asynchronous job state machine, idempotency key, callback,
-   report signature, report hash verification, or reconciliation worker.
+7. There is no asynchronous job state machine, idempotency key, polling client,
+   report signature/hash verification, or reconciliation worker.
 8. Existing scan reports are summaries and cannot hold the required signed,
    versioned audit report.
 9. The current archive/type validation does not implement the scanner threat
@@ -306,10 +330,13 @@ applied in this gate:
     additive pending/failed integration path rather than direct reuse for
     scanner jobs.
 
-The future feature flag must default off. With it off, existing marketplace
-behavior remains unchanged as required by the task. With it on, the upload path
-must not call a scanner implementation in the Python process and must not
-publish unless a verified `Safe` report matches the stored SHA-256.
+The integration mode must default to `off`, preserving existing behavior.
+`shadow` submits jobs and stores results without gating current publication;
+`enforce` gates publication on a verified Safe report matching the stored
+SHA-256. A separate environment allow-list defaults to
+`development,staging`; startup must refuse non-off mode elsewhere. The backend
+uses `development` rather than `dev` for its development environment name.
+Production also requires the real micro-VM backend and explicit human approval.
 
 ## Confirmed and unresolved assumptions
 
@@ -327,32 +354,55 @@ publish unless a verified `Safe` report matches the stored SHA-256.
 - Current publish behavior: all-active artifacts cause immediate version
   publication.
 
-### Open questions for Gate 1 review
+### Decisions supplied for the design revision
 
-1. Which production object-storage provider should implement quarantine and
-   reports (AWS S3, GCS, Azure Blob, or another approved provider)?
-2. Which IaC tool and cloud/account boundary should be used for the dedicated
-   scanner environment?
-3. Does the product require Windows or macOS submissions? The approved phase-one
-   design supports Linux artifacts only unless a separate guest/telemetry design
-   is approved.
-4. In the existing review workflow, should Suspicious and Malicious submissions
-   be rejected immediately, or remain as explicit blocked review states for an
-   administrator? The current backend has no such states.
-5. What exact feature-flag configuration mechanism is approved for the
-   marketplace and how will rollout be restricted to test environments first?
-6. What private network mechanism will connect the marketplace to the scanner
-   control plane?
-7. What retention periods and data residency requirements apply to quarantine,
-   reports, telemetry, and guest artifacts?
-8. Which payment webhook implementation should be used as the callback hardening
-   reference, since no payment webhook route was found in this checkout?
+- AWS S3 is the default selection for the scanner's single object-storage
+  provider. If deployment discovery confirms the marketplace already runs on
+  another cloud, use that provider's equivalent consistently across the scanner.
+  Terraform or OpenTofu will provision a dedicated provider account/project,
+  with separate development, staging, and production environments preferred
+  and a separate logging account.
+- Linux is the only supported phase-one target. Unsupported platforms are
+  explicitly rejected and never treated as Safe.
+- Suspicious submissions are blocked for admin review; Malicious submissions
+  are auto-rejected, with a reasoned, second-approver, audited override only.
+- The meaning of admin approval/override for publication remains unresolved
+  against the original Safe-only publishing hard stop. No manual action may
+  bypass the Safe report gate pending explicit resolution (proposed ADR 0028).
+- The environment-driven integration mode is `off` / `shadow` / `enforce`;
+  startup refuses non-off mode unless the environment is allow-listed.
+  `development,staging` are the proposed defaults, matching the backend's
+  `development` spelling. Production is blocked by default.
+- AWS PrivateLink plus mTLS is preferred for AWS-hosted marketplace traffic;
+  VPN/WireGuard is the non-AWS option. Peering is only a PrivateLink fallback.
+- Retention durations are proposed defaults pending counsel/privacy review.
+- Scanner API v1 is pull-based: marketplace polls status, then reads and
+  verifies the signed report from the private reports bucket. No callback route
+  or callback URL is part of v1.
+- No payment webhook exists. A shared `webhook_security` module is planned for
+  later integration work; it will not include payment logic.
+
+### Remaining questions before infrastructure implementation
+
+1. What cloud hosts the deployed marketplace, and what is its primary region?
+   The checkout itself only confirms local Docker Compose.
+2. Are proposed retention durations, single-region residency, and vendor terms
+   acceptable under counsel/privacy review?
+3. May CI run the mock-only end-to-end feature flow with an explicit
+   `development` environment override, while normal `test` remains outside the
+   runtime allow-list?
+4. Confirm the Terraform state account/bucket and locking method, and the
+   cross-account IAM/VPC endpoint policy details, during infrastructure review.
+5. Approve the layered egress design in proposed ADR 0027: network controls
+   block packets while the SCP prevents unauthorized changes.
+6. Resolve the admin-review policy conflict in proposed ADR 0028: can an admin
+   publish a Suspicious or Malicious submission without a new verified Safe
+   report, or are admin actions limited to rejecting, rescanning, or documenting
+   a non-publishing exception?
 
 ## Gate 1 recommendation
 
-Do not extend the Rust workspace or begin the Python integration until the open
-questions above are resolved or explicitly accepted. The OpenAPI, report
-schema, threat model, infrastructure document, and ADRs 0017–0025 are already
-present, but their presence does not establish approval. The next gate is
-human review of those design artifacts and the open decisions before any
-further implementation or migrations.
+The OpenAPI contract, threat model, infrastructure design, existing ADRs, and
+proposed amendments now reflect the supplied decisions. Review these documents
+and the remaining questions above before extending the Rust workspace,
+implementing `webhook_security`, adding migrations, or creating infrastructure.

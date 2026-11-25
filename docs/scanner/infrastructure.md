@@ -1,113 +1,192 @@
 # Scanner infrastructure design
 
-Status: design skeleton; no provider or account has been selected.
+Status: Proposed for Gate 1 review. This is a design document, not deployed
+infrastructure. Terraform and cloud resources are deferred until the design is
+approved. No provider credentials, account IDs, or secrets belong in the
+repository.
 
-## Placement
+## Provider and account boundary
 
-The scanner runs in a dedicated cloud account/project or isolated data-center
-network. The marketplace reaches only the scanner control-plane API over a
-private connection. There is no public ingress. The scanner has a separate
-logging project and separate identity boundary.
+The backend checkout contains local Docker Compose infrastructure and no
+configured cloud provider. AWS is the default design provider, using S3 for
+quarantine, reports, and published artifacts. Confirm the marketplace's actual
+hosting provider and primary region before provisioning. If the marketplace
+already runs on another cloud, use that provider's object-store, identity,
+account/project, and network equivalents for the entire scanner environment;
+do not split the scanner across cloud providers.
 
-The concrete provider, private-link/peering mechanism, and IaC tool remain open
-questions from Gate 1. The repository must not contain provider credentials or
-environment-specific IDs.
+Place the scanner in a dedicated AWS Organization member account, separate from
+the marketplace account. Prefer separate scanner development, staging, and
+production accounts. Development is mock-only and has no detonation workers.
+Staging and production worker pools are isolated from one another. A separate
+logging account receives scanner audit and access logs. Apply organization
+guardrails and separate least-privilege roles per environment and component.
 
-## Network zones
+Keep Terraform state separate from marketplace state, encrypted, access
+restricted, and protected by remote state locking. Do not commit state,
+credentials, or environment-specific account identifiers. The exact state
+account/bucket and lock mechanism are deployment choices for review.
+
+## Network and data paths
 
 ```text
-Marketplace VPC
-  └─ private scanner connection ──> Scanner control plane subnet
-                                      ├─ API / mTLS ingress
-                                      ├─ durable queue and orchestrator
-                                      ├─ report builder and callback client
-                                      └─ read-only quarantine object access
+Marketplace VPC (if AWS)
+  ├─ PrivateLink interface endpoint + mTLS
+  │      └─ Scanner internal NLB / endpoint service
+  │             └─ API, durable queue, orchestrator, report builder
+  └─ private S3 VPC endpoint + scoped marketplace role
+         ├─ write quarantine
+         ├─ read reports
+         └─ move verified Safe objects to published
 
-                              restricted management path
-                                      ↓
-                              Detonation worker subnet
-                                      └─ dedicated KVM hosts / micro-VMs
-                                           └─ tap -> sinkhole only
+Scanner account
+  ├─ private S3 endpoint -> quarantine (scanner GetObject only)
+  ├─ private S3 endpoint -> reports (scanner PutObject only)
+  ├─ isolated detonation subnet -> sinkhole only
+  └─ restricted management path -> control plane
 ```
 
-Control-plane ingress is allow-listed to the marketplace private network and
-scanner administration network. Detonation hosts deny egress by default. The
-only permitted data paths are the sinkhole and a restricted control-plane
-management channel. No payment, user, published-store, or general internet
-route is available from the detonation subnet.
+Expose no public ingress. The marketplace reaches the scanner API over AWS
+PrivateLink to a private internal load balancer, with mTLS in addition to the
+private network boundary. Use VPC peering only if PrivateLink is not possible.
+If the marketplace is not hosted on AWS, use a site-to-site VPN or WireGuard;
+do not fall back to a public API protected only by an API key.
 
-## Components
+Version 1 is pull-based. The marketplace polls the scanner status endpoint,
+then reads the completed report from the private reports bucket using its own
+scoped identity. The scanner initiates no connections to the marketplace.
+Report references are opaque object keys, not URLs. The marketplace verifies
+the report hash, schema, Ed25519 signature, and binary hash before applying a
+verdict.
 
-### Control plane
+The detonation pool consists of dedicated bare-metal KVM hosts in an isolated
+subnet. It has no default route, internet/NAT path, or access to marketplace
+services. Permit only explicit sinkhole and restricted management/control
+paths. Network controls enforce packet denial; an AWS Organizations SCP denies
+unauthorized changes to those controls. An SCP alone is not a network firewall
+(see proposed ADR 0027). Guests have no credentials or storage route.
 
-- Rust Axum API with mTLS and request authentication.
-- Durable job queue and lease/reaper process.
-- Orchestrator enforcing the job state machine, deadlines, retries, and
-  cancellation.
-- Static analysis and report builder workers.
-- Read-only quarantine-store client.
-- Callback client with timestamp, nonce, and Ed25519 signature.
-- Non-root runtime, read-only root filesystem, bounded memory/CPU, and no
-  secrets except the minimum scoped credentials required for its role.
+## Control plane
 
-### Detonation pool
+- Rust Axum API behind the private load balancer; mTLS and strict request
+  authentication are mandatory.
+- Durable queue, lease/reaper, and orchestrator enforce state transitions,
+  per-state deadlines, retry limits, cancellation, and maximum job age.
+- Static analysis, deterministic rules, report construction, and signing run
+  outside the marketplace environment.
+- The scanner identity can read quarantine objects and write report objects
+  only. It cannot write quarantine, read reports, access published artifacts,
+  or reach payment/user systems.
+- Control-plane containers or small VMs run non-root with read-only root
+  filesystems, bounded resources, and a restrictive seccomp profile.
+- Report-signing material stays in an approved KMS/HSM-backed signer and never
+  enters a guest, image, repository, or log.
+- Local development uses only the mock sandbox and fake object storage.
 
-- Dedicated KVM-capable hosts, separate from control-plane nodes.
-- Firecracker or Cloud Hypervisor under a jailer in production.
-- Fresh immutable guest image and throwaway overlay per job.
-- Host-side tap capture, overlay diff, cgroup accounting, and orphan reaper.
-- No standing SSH. Break-glass access requires approval and is audited.
+## S3 buckets and IAM
 
-### Storage
+Use three distinct content buckets in each environment:
 
-- Quarantine bucket: private, encrypted, short retention, write access only to
-  the marketplace and read-only scoped access for the scanner.
-- Reports bucket: encrypted, scanner write access and marketplace verified-read
-  access according to the report flow.
-- Published bucket: marketplace-only write/move access; scanner has no access.
-- Separate keys and roles. No binary listing or public access.
-- Retention and residency values are unresolved and must be approved.
+| Bucket | Marketplace permissions | Scanner permissions | Controls |
+|---|---|---|---|
+| Quarantine | Write uploaded objects; no public access | Read only by exact object key; no list, write, or delete | Block Public Access, private S3 endpoint, own KMS key, access logging, versioning disabled for binaries, short lifecycle |
+| Reports | Read only after job completion | Write only; no read, list, or delete | Block Public Access, private S3 endpoint, own KMS key, access logging |
+| Published | Move/write after verified Safe report | None | Block Public Access, private S3 endpoint, own KMS key, access logging |
 
-## Identity and secrets
+Use bucket policies, IAM policies, KMS key policies, and VPC endpoint policies
+to enforce these boundaries. The scanner's quarantine permission is limited to
+`GetObject` on job-scoped keys and decrypt on the quarantine key; its reports
+permission is limited to writing report objects and using the reports key for
+encryption. The marketplace's reports permission is read-only. The detonation
+guest receives no AWS credentials. No bucket allows public access or listing.
 
-Each component has a distinct least-privilege identity. mTLS certificates are
-issued by a private PKI and rotated. The report signing key is held by a KMS or
-HSM-backed signing service and is never placed in source, an image, or a guest.
-Secrets are supplied by a secret manager at runtime. Images and guest bases are
-signed, immutable, versioned, and scanned before deployment.
+Each data bucket uses its own KMS key. Deliver S3 server access logs to a
+separate, tightly restricted bucket in the logging account; use separate
+logging-account permissions and retention. Keep binary contents out of logs.
+Cross-account access is explicit, scoped, and audited. Delete expired objects
+and verify lifecycle cleanup rather than relying on policy configuration alone.
 
-## Observability and alerts
+## Detonation workers
 
-The separate scanner logging project receives structured logs and traces. Any
-attacker-controlled strings are length-limited and escaped. Metrics include:
+- Production uses dedicated bare-metal KVM hosts with Firecracker or Cloud
+  Hypervisor under a jailer; no shared general-purpose worker pool.
+- Each job receives a fresh immutable read-only guest base and throwaway
+  overlay; destroy the VM and overlay after the job.
+- A host-enforced sinkhole is the only guest network destination. Capture
+  traffic on the host side of the tap; cross-check guest telemetry with overlay
+  filesystem diffs and cgroup resource accounting.
+- No standing SSH. Break-glass requires approval, time-bounded access, and full
+  audit. Suspected compromise means isolate and rebuild the host.
+- Development uses `MockSandbox` only; no container backend is a production
+  security boundary. Real-sandbox tests run only on a designated KVM host.
 
-- queue depth and job age;
-- duration per state;
-- provisioning, timeout, failure, and cancellation rates;
-- callback/signature/schema failures;
-- orphaned sandbox count;
-- event-drop and telemetry-throttle counts;
-- sinkhole and denied-egress attempts;
-- report-signing failures;
-- host health and image version.
+## Feature rollout and publication states
 
-Alert thresholds and retention are deployment decisions. No raw binary contents,
-secrets, credentials, or unescaped guest strings are logged.
+Use the backend's environment-driven settings:
 
-## Local development
+- `SCANNER_INTEGRATION_MODE`: `off` (default), `shadow`, or `enforce`.
+- `SCANNER_ALLOWED_ENVIRONMENTS`: defaults to `development,staging`. If mode is
+  not `off` and the current `ENVIRONMENT` is absent from the allow-list, startup
+  fails. The backend currently calls its local environment `development`, not
+  `dev`.
 
-Local Compose will contain only the control plane, a fake private object store,
-the marketplace integration, and `MockSandbox`. It must not execute uploaded
-files on the developer host. The Firecracker backend is available only on a
-designated Linux host with KVM in a future, separately approved environment.
+`off` preserves current marketplace behavior and makes no scanner requests.
+`shadow` submits jobs and stores results but does not gate existing publication.
+`enforce` permits publication only for a verified Safe report matching the
+stored SHA-256. Production remains blocked by the default environment allow-list
+and also requires a real micro-VM backend and explicit human approval before
+enforcement is enabled.
 
-## Operations runbooks required before production
+Add these scan lifecycle values additively to artifact review state:
+`scan_pending`, `scanning`, `scan_failed`, `blocked_suspicious`, and
+`rejected_malicious`. A Safe, verified result can make the artifact eligible
+for activation/publication; Suspicious stays unpublished in the admin review
+queue; Malicious is automatically rejected and blocked; failures and
+unsupported types stay unpublished. Only Safe receives the trust badge.
 
-- Stuck job and lease recovery.
-- Callback outage and reconciliation.
-- Orphaned sandbox cleanup.
-- Host compromise suspicion: isolate, preserve evidence, rebuild.
-- Signing-key rotation and emergency revocation.
-- Denied egress from the detonation subnet.
-- Quarantine/report retention deletion.
-- Scanner control-plane rollback.
+Admins may approve, reject, or request a rescan for Suspicious submissions.
+Any override of a Malicious verdict requires a written reason, a second
+approver, and an immutable audit record. Vendor-facing rejection reasons must
+not disclose detection logic. The original task also makes a Safe verdict a
+hard requirement for publishing. Until that policy ambiguity is explicitly
+resolved, admin approval or override may not bypass the verified-Safe publish
+gate (see proposed ADR 0028).
+
+## Retention and residency
+
+The values below are proposed defaults and require counsel/privacy review
+before production. Use one region, matching the marketplace's primary region,
+with no cross-region replication unless data-protection obligations require
+otherwise.
+
+| Data | Proposed retention |
+|---|---|
+| Safe quarantine binary copy | Delete within 7 days after verified move to published |
+| Rejected or confirmed Malicious binary | 90 days, encrypted and access-restricted, then delete |
+| Failed scan or rejected-invalid/unsupported submission | 14 days |
+| Reports | Listing lifetime plus 24 months |
+| Normalized telemetry | 90 days |
+| Guest artifacts/overlay/captures | Delete at teardown; retain encrypted for 30 days only for Suspicious or Malicious |
+| Scanner logs | 90 days hot, then 12 months archived |
+
+Deletion jobs must be monitored and auditable. Vendor terms must state that
+submissions may be executed and analyzed for security review.
+
+## Identity, observability, and operations
+
+Use separate least-privilege roles for API, orchestrator, workers, object-store
+access, report signing, and deployment. Use a secret manager for runtime
+secrets; rotate mTLS identities and signing keys. Images and guest bases are
+signed, immutable, versioned, and scanned; rebuild guest images on a patch
+schedule.
+
+Send structured logs and traces to the separate logging account. Escape and
+length-limit attacker-controlled text; never log binaries, credentials, or
+unescaped guest strings. Alert on queue age/depth, per-state duration, failure
+and timeout rates, provisioning time, orphan count, telemetry loss, signing
+failures, unexpected route/configuration changes, and any non-sinkhole worker
+egress.
+
+Required runbooks: stuck jobs and leases; reconciliation/poll outage; orphan
+cleanup; suspected host compromise/isolation/rebuild; signing-key rotation;
+denied-egress investigation; retention deletion; and control-plane rollback.

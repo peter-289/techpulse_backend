@@ -37,6 +37,18 @@ suite rather than by convention: a port may not silently default
 | 0014 | [The reference architecture document is a checked artefact](0014-the-architecture-document-is-a-checked-artefact.md) | Accepted |
 | 0015 | [Proxy-header trust is decided in one place](0015-proxy-header-trust-is-decided-in-one-place.md) | Accepted |
 | 0016 | [Schema changes run outside the application lifecycle](0016-schema-changes-run-outside-the-application-lifecycle.md) | Accepted |
+| 0017 | [Keep the scanner as a separate service](0017-scanner-separate-service.md) | Accepted for design |
+| 0018 | [Use asynchronous HTTPS REST as the scanner contract](0018-scanner-rest-contract.md) | Amendment proposed in 0026 |
+| 0019 | [Pass binaries by object reference](0019-scanner-object-reference.md) | Accepted for design |
+| 0020 | [Place detonation outside the marketplace environment](0020-scanner-isolated-environment.md) | Accepted for design |
+| 0021 | [Use hardware-isolated micro-VMs in production](0021-scanner-micro-vm-boundary.md) | Accepted for design |
+| 0022 | [Treat guest telemetry as hostile](0022-scanner-untrusted-telemetry.md) | Accepted for design |
+| 0023 | [Make deterministic rules authoritative](0023-scanner-authoritative-rules.md) | Accepted for design |
+| 0024 | [Start with Linux artifacts](0024-scanner-linux-scope.md) | Accepted for design |
+| 0025 | [Pin the Rust implementation choices](0025-scanner-rust-dependencies.md) | Accepted for design |
+| 0026 | [Use pull-based report retrieval in scanner API v1](0026-scanner-pull-based-report-retrieval.md) | Proposed |
+| 0027 | [Enforce detonation egress at the network layer](0027-scanner-egress-enforcement.md) | Proposed |
+| 0028 | [Preserve Safe-only publishing pending override clarification](0028-scanner-safe-only-publish-policy.md) | Proposed |
 
 ## Template
 

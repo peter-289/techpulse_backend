@@ -12,8 +12,9 @@ package handling, detonation environment, telemetry, and report publication.
 | Sandbox-aware sample stays quiet | Fixed execution plan, realistic images, bounded timing, static rules, host-side signals, explicit limitation in report | Delayed or environment-specific behavior | Timeout/quiet telemetry tests; measure evasion indicators |
 | Resource exhaustion or fork bomb | CPU, memory, disk, process, wall-clock caps; bounded queues; cancellation and reaper | Host pressure during coordinated attacks | Resource-limit simulators; worker saturation alerts |
 | Telemetry flood or forged event | Bounded vsock protocol, rate limits, strict parser, host-side cross-checks, `events_dropped` and integrity notes | Lost evidence can reduce confidence | Flood simulator; dropped-event metrics/alerts |
-| Network exfiltration or side channel | No internet/internal route; host-enforced sinkhole; tap capture; separate subnet and credentials | Hardware/covert-channel leakage | Denied-egress tests; alert any non-sinkhole egress |
-| Forged or replayed callback | mTLS, Ed25519 body signature, timestamp window, unique nonce, idempotent job transition | Key compromise or replay-store outage | Signature/replay/clock-skew tests; signature-failure alert |
+| Network exfiltration or side channel | No internet/internal route; host-enforced sinkhole; tap capture; separate subnet and credentials; SCP prevents unauthorized changes to network controls | Hardware/covert-channel leakage or privileged policy change | Denied-egress tests; alert non-sinkhole egress and network-policy changes |
+| Forged status or substituted report | mTLS polling, private reports bucket, opaque object keys, report SHA-256, canonical Ed25519 signature, expected binary hash, idempotent state transitions | Scanner signing-key or marketplace-role compromise | Wrong-hash/schema/signature tests; poll/report mismatch alert |
+| Forged or replayed webhook (future integrations; not scanner v1) | Verify signature over capped raw body before parsing; constant-time comparison; timestamp window of about 5 minutes; atomic nonce uniqueness; idempotency; two active keys during rotation; fast 2xx after durable enqueue | Key compromise, clock skew, or replay-store outage | Signature, stale/future timestamp, duplicate nonce, key-rotation, and duplicate-delivery tests |
 | Verdict or report tampering | Canonical signed JSON, report hash, expected binary hash, marketplace verifies before publish, scanner cannot publish | Key or marketplace compromise | Wrong-hash/schema/signature tests; signing failure alert |
 | Prompt injection against AI layer | Model receives only bounded structured features; deterministic rules are authoritative; model cannot downgrade | Model false positives/raises concern | Structured-input contract test; model-unavailable test |
 | Cross-job contamination | Fresh guest and overlay per job, explicit destroy, lease ownership, orphan reaper, scoped object keys | Cleanup failure or host compromise | Destroy-on-error tests; orphan count alert |
@@ -32,8 +33,11 @@ package handling, detonation environment, telemetry, and report publication.
 3. Marketplace to scanner API: authenticated job metadata only; no binary.
 4. Scanner control plane to detonation guest: hostile payload and hostile
    telemetry across a bounded protocol.
-5. Scanner to callback endpoint: authenticated, signed, replay-protected result.
-6. Marketplace publish gate: the only authority allowed to move a binary into
+5. Marketplace to scanner status API: mTLS-authenticated polling; the scanner
+   initiates no connection into the marketplace.
+6. Marketplace to private reports bucket: read-only access to the referenced
+   report object, followed by hash, schema, and signature verification.
+7. Marketplace publish gate: the only authority allowed to move a binary into
    published storage after verifying the report and checksum.
 
 ## Fail-closed invariants
@@ -45,3 +49,5 @@ package handling, detonation environment, telemetry, and report publication.
 - A model failure cannot lower a rules verdict.
 - Guest silence, telemetry loss, or inconsistent host/guest evidence raises
   integrity concern and cannot produce a Safe result by default.
+- Scanner version 1 has no callback endpoint. Any future webhook must use the
+  shared hardened verification path and must not add payment behavior here.
