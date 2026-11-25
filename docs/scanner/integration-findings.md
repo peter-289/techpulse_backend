@@ -1,9 +1,10 @@
 # Scanner integration findings
 
-Status: Gate 1 inspection only. No scanner runtime code, migrations, routes, or
-infrastructure have been added in this gate.
+Status: Gate 1 inspection only. The existing Rust workspace and scanner design
+artifacts were read; no scanner runtime API, marketplace integration, migration,
+or infrastructure was added or changed in this gate.
 
-Inspection date: 20 Nov 2026
+Inspection date: 25 Nov 2026
 
 ## Executive summary
 
@@ -13,14 +14,63 @@ task mechanism. Uploads are streamed in chunks to a local temporary file and
 hashed with SHA-256, but the current upload flow then invokes a synchronous
 scanner adapter before the domain transaction is saved. The current scanner is
 `LocalHeuristicScanner`: it reads only the first 1 MiB and searches for the
-EICAR test markers.
+EICAR test markers. A Rust workspace already exists under
+`scanner/`, but its API, report schema integration, static-analysis, telemetry,
+and production sandbox components are still mostly placeholders.
 
 When that scanner reports clean, the application creates an `ACTIVE` artifact
 and immediately publishes the version. If no scanner is injected, the service
-returns a clean `noop` result. This is not compatible with the approved scanner
-architecture or its fail-closed publishing rule. The existing implementation
-must remain unchanged until the integration is implemented behind a disabled-
-by-default feature flag and reviewed.
+returns a clean `noop` result. These are existing fail-open behaviors and are
+not compatible with the approved scanner architecture. They must remain
+unchanged with the scanner feature disabled, and must not be used by a future
+scanner-gated path.
+
+## Existing scanner workspace inspected
+
+The workspace is `techpulse_backend/scanner/` and already declares all 13
+requested crates in its Cargo workspace. It has a pinned Rust toolchain file
+(1.100.0), a `Cargo.lock`, and `deny.toml`. The workspace package declares
+edition 2024 and Rust 1.85 as its minimum version. The current root manifest
+does not define shared lint configuration; `scanner-core` and
+`scanner-orchestrator` individually deny several Clippy panic/unwrap/indexing
+lint classes.
+
+Implemented groundwork currently visible in the Rust sources:
+
+- `scanner-core` defines the job-state enum and transition checks, verdict and
+  event kinds, a constructor-validated `SyscallEvent`, sandbox spec/telemetry
+  structs, and `Sandbox` / `SandboxFactory` traits.
+- `scanner-schemas` has request and state/verdict types, with
+  `deny_unknown_fields` on the request. The report type is not represented
+  there.
+- `scanner-sandbox` has a benign `MockSandbox` which emits a synthetic event
+  and does not open or execute the referenced object. `SandboxGuard` is only a
+  holder/take wrapper; it does not itself guarantee cleanup on drop.
+- `scanner-orchestrator` has an in-memory lifecycle function and a mock happy
+  path plus a timeout/failure cleanup test. It has no durable queue, leases,
+  retry/reaper service, per-state deadlines, or cancellation supervision.
+- `scanner-analysis` has structured counters and a small rules analyzer. The
+  advisory policy currently chooses the model result if either its risk score
+  or verdict rank is higher. That condition can select a lower-ranked verdict
+  when the model score is higher, so the current policy does not yet enforce
+  the required no-downgrade invariant. Analyzer failures are not represented.
+- `scanner-report` signs and verifies caller-supplied bytes and hashes those
+  bytes; canonical JSON serialization and a report model/builder are not
+  implemented.
+- `scanner-api` is an empty Axum placeholder. The execution, static,
+  telemetry, guest-agent, eBPF, and testkit crates contain placeholders only.
+  No object-store reader, hash recheck, HTTP handlers, mTLS, callback sender,
+  durable job persistence, real sandbox, eBPF collector, or executable benign
+  simulator was found.
+
+`docs/scanner/openapi.yaml`, `report.schema.json`, `threat-model.md`, and
+`infrastructure.md`, plus ADRs 0017–0025, already exist in the checkout. They
+are design artifacts, not evidence that the corresponding runtime controls are
+implemented. Their design approval belongs at the next review gate.
+
+The scanner workspace files, some backend files, `Cargo.lock`, and
+`scanner/target/` are already modified or untracked in the worktree. These
+pre-existing changes were inspected but not altered in this inspection step.
 
 ## Backend stack and conventions
 
@@ -300,8 +350,9 @@ publish unless a verified `Safe` report matches the stored SHA-256.
 
 ## Gate 1 recommendation
 
-Do not implement the Rust workspace or Python integration until the open
-questions above are resolved or explicitly accepted. The next safe step is the
-design gate: write the D1-D9 ADRs, threat model, versioned OpenAPI contract,
-report JSON Schema, infrastructure design, and fail-closed state mapping. That
-design must be reviewed before adding code or migrations.
+Do not extend the Rust workspace or begin the Python integration until the open
+questions above are resolved or explicitly accepted. The OpenAPI, report
+schema, threat model, infrastructure document, and ADRs 0017–0025 are already
+present, but their presence does not establish approval. The next gate is
+human review of those design artifacts and the open decisions before any
+further implementation or migrations.
