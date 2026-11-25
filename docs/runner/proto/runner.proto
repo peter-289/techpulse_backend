@@ -1,0 +1,345 @@
+syntax = "proto3";
+
+package runner.v1;
+
+// RunnerControl is served only on the control-plane Unix socket. The socket
+// owner/group and SO_PEERCRED policy are enforced outside gRPC.
+service RunnerControl {
+  // The first streamed item MUST contain spec. Later items MUST contain
+  // sequential payload chunks. End-of-stream commits only after exact size
+  // and SHA-256 verification.
+  rpc SubmitJob(stream SubmitJobRequest) returns (SubmitJobResponse);
+  rpc WatchJob(WatchJobRequest) returns (stream JobUpdate);
+  rpc GetResult(GetResultRequest) returns (GetResultResponse);
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  rpc ReleaseJob(ReleaseJobRequest) returns (ReleaseJobResponse);
+  rpc Capacity(CapacityRequest) returns (CapacityResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+// RunnerAdmin is bound to a separate socket with a separate owner/group.
+// The control-plane socket must not expose SetAdmission.
+service RunnerAdmin {
+  rpc SetAdmission(SetAdmissionRequest) returns (AdmissionResponse);
+}
+
+message SubmitJobRequest {
+  oneof item {
+    JobSpec spec = 1;
+    PayloadChunk payload_chunk = 2;
+  }
+}
+
+message JobSpec {
+  string job_id = 1; // Canonical UUID; idempotency key.
+  ResourceProfile profile = 2;
+  string image_id = 3; // Registry ID, never a path.
+  RunManifest run_manifest = 4;
+  PayloadDescriptor payload = 5;
+  string network_profile = 6; // Host-configured name, never an address.
+  EvidenceLimits evidence_limits = 7;
+}
+
+message ResourceProfile {
+  uint32 vcpus = 1;
+  uint32 memory_mib = 2;
+  uint32 writable_disk_mib = 3;
+  uint32 wall_clock_seconds = 4;
+}
+
+message RunManifest {
+  uint32 schema_version = 1;
+  string entrypoint = 2;
+  repeated string args = 3;
+  repeated EnvironmentVariable environment = 4;
+  string working_directory = 5;
+}
+
+message EnvironmentVariable {
+  string name = 1;
+  string value = 2;
+}
+
+message PayloadDescriptor {
+  uint64 size_bytes = 1;
+  bytes sha256 = 2; // Exactly 32 raw bytes.
+  bytes signature = 3; // Detached Ed25519 signature; required in simulators_only.
+  string signing_key_id = 4;
+}
+
+message EvidenceLimits {
+  uint64 event_bytes = 1;
+  uint64 console_bytes = 2;
+  uint64 capture_bytes = 3;
+  uint64 diff_bytes = 4;
+}
+
+message PayloadChunk {
+  uint32 sequence = 1; // Zero-based and strictly sequential.
+  bytes data = 2; // Bounded chunk; streamed to disk, not accumulated in memory.
+}
+
+message SubmitJobResponse {
+  string job_id = 1;
+  JobState state = 2;
+  bool already_exists = 3;
+}
+
+message WatchJobRequest {
+  string job_id = 1;
+  uint64 after_sequence = 2;
+}
+
+message JobUpdate {
+  uint64 sequence = 1;
+  oneof update {
+    StateChange state_change = 2;
+    Heartbeat heartbeat = 3;
+  }
+}
+
+message StateChange {
+  JobState state = 1;
+  uint64 monotonic_elapsed_ms = 2;
+  RunResult result = 3; // Present only for terminal states.
+}
+
+message Heartbeat {
+  uint64 monotonic_elapsed_ms = 1;
+}
+
+message GetResultRequest {
+  string job_id = 1;
+}
+
+message GetResultResponse {
+  RunResult result = 1;
+  EvidenceManifest manifest = 2;
+}
+
+message CancelJobRequest {
+  string job_id = 1;
+  CancelReasonCode reason_code = 2;
+}
+
+message CancelJobResponse {
+  string job_id = 1;
+  JobState state = 2;
+  bool cancellation_requested = 3;
+}
+
+message ReleaseJobRequest {
+  string job_id = 1;
+  string manifest_sha256 = 2; // Binds acknowledgement to retrieved evidence.
+}
+
+message ReleaseJobResponse {
+  string job_id = 1;
+  bool released = 2;
+}
+
+message CapacityRequest {}
+
+message CapacityResponse {
+  uint32 maximum_slots = 1;
+  uint32 slots_in_use = 2;
+  uint32 slots_available = 3;
+  AdmissionMode admission = 4;
+  bool accepting_jobs = 5;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  HealthStatus status = 1;
+  bool host_self_test_passed = 2;
+  string firecracker_version = 3;
+  string jailer_version = 4;
+  string image_policy_version = 5;
+  string host_policy_version = 6;
+  AdmissionMode admission = 7;
+  repeated string failed_checks = 8; // Bounded, non-sensitive check IDs.
+}
+
+message SetAdmissionRequest {
+  AdmissionMode mode = 1;
+  string reason_code = 2;
+}
+
+message AdmissionResponse {
+  AdmissionMode mode = 1;
+  bool accepting_jobs = 2;
+}
+
+message RunResult {
+  string job_id = 1;
+  RunOutcome outcome = 2;
+  PolicyMode policy_mode = 3;
+  string image_id = 4;
+  string image_manifest_sha256 = 5;
+  string host_policy_version = 6;
+  repeated StateTiming timings = 7;
+  repeated string limits_hit = 8;
+  uint64 events_dropped = 9;
+  uint64 frames_rejected = 10;
+  uint64 guest_event_bytes = 11;
+  uint64 console_bytes = 12;
+  uint64 capture_bytes = 13;
+  uint64 diff_bytes = 14;
+  oneof detail {
+    ExitDetail exit = 15;
+    ResourceLimitDetail resource_limit = 16;
+    ProtocolViolationDetail protocol_violation = 17;
+    PayloadRejectedDetail payload_rejected = 18;
+    HostErrorDetail host_error = 19;
+  }
+}
+
+message StateTiming {
+  JobState state = 1;
+  uint64 duration_ms = 2;
+}
+
+message ExitDetail {
+  oneof status {
+    sint32 exit_code = 1;
+    sint32 signal = 2;
+  }
+  uint64 host_observed_wall_ms = 3;
+}
+
+message ResourceLimitDetail {
+  ResourceLimitKind kind = 1;
+}
+
+message ProtocolViolationDetail {
+  ProtocolViolationKind kind = 1;
+}
+
+message PayloadRejectedDetail {
+  PayloadRejectedKind kind = 1;
+}
+
+message HostErrorDetail {
+  HostErrorKind kind = 1;
+}
+
+message EvidenceManifest {
+  string job_id = 1;
+  string manifest_sha256 = 2;
+  repeated EvidenceFile files = 3;
+  uint64 expires_at_unix_ms = 4;
+}
+
+message EvidenceFile {
+  EvidenceFileKind kind = 1;
+  uint64 size_bytes = 2;
+  string sha256 = 3;
+}
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_ACCEPTED = 1;
+  JOB_STATE_PREPARING = 2;
+  JOB_STATE_BOOTING = 3;
+  JOB_STATE_AGENT_READY = 4;
+  JOB_STATE_INJECTING = 5;
+  JOB_STATE_RUNNING = 6;
+  JOB_STATE_COLLECTING = 7;
+  JOB_STATE_TEARING_DOWN = 8;
+  JOB_STATE_COMPLETED = 9;
+  JOB_STATE_FAILED = 10;
+  JOB_STATE_CANCELLED = 11;
+}
+
+enum RunOutcome {
+  RUN_OUTCOME_UNSPECIFIED = 0;
+  RUN_OUTCOME_COMPLETED = 1;
+  RUN_OUTCOME_WALL_CLOCK_EXCEEDED = 2;
+  RUN_OUTCOME_RESOURCE_LIMIT_EXCEEDED = 3;
+  RUN_OUTCOME_GUEST_SILENT = 4;
+  RUN_OUTCOME_GUEST_PROTOCOL_VIOLATION = 5;
+  RUN_OUTCOME_VM_CRASHED = 6;
+  RUN_OUTCOME_PAYLOAD_REJECTED = 7;
+  RUN_OUTCOME_CANCELLED = 8;
+  RUN_OUTCOME_HOST_ERROR = 9;
+}
+
+enum ResourceLimitKind {
+  RESOURCE_LIMIT_KIND_UNSPECIFIED = 0;
+  RESOURCE_LIMIT_KIND_CPU = 1;
+  RESOURCE_LIMIT_KIND_MEMORY = 2;
+  RESOURCE_LIMIT_KIND_DISK = 3;
+  RESOURCE_LIMIT_KIND_PIDS = 4;
+  RESOURCE_LIMIT_KIND_FILE_DESCRIPTORS = 5;
+  RESOURCE_LIMIT_KIND_IO = 6;
+  RESOURCE_LIMIT_KIND_EVIDENCE = 7;
+}
+
+enum ProtocolViolationKind {
+  PROTOCOL_VIOLATION_KIND_UNSPECIFIED = 0;
+  PROTOCOL_VIOLATION_KIND_FRAME = 1;
+  PROTOCOL_VIOLATION_KIND_VERSION = 2;
+  PROTOCOL_VIOLATION_KIND_DIRECTION = 3;
+  PROTOCOL_VIOLATION_KIND_ORDER = 4;
+  PROTOCOL_VIOLATION_KIND_SEQUENCE = 5;
+  PROTOCOL_VIOLATION_KIND_SCHEMA = 6;
+  PROTOCOL_VIOLATION_KIND_HASH = 7;
+  PROTOCOL_VIOLATION_KIND_BUDGET = 8;
+}
+
+enum PayloadRejectedKind {
+  PAYLOAD_REJECTED_KIND_UNSPECIFIED = 0;
+  PAYLOAD_REJECTED_KIND_GUARD = 1;
+  PAYLOAD_REJECTED_KIND_HASH = 2;
+  PAYLOAD_REJECTED_KIND_TYPE = 3;
+  PAYLOAD_REJECTED_KIND_MANIFEST = 4;
+}
+
+enum HostErrorKind {
+  HOST_ERROR_KIND_UNSPECIFIED = 0;
+  HOST_ERROR_KIND_RUNNER_RESTARTED = 1;
+  HOST_ERROR_KIND_TEARDOWN_FAILED = 2;
+  HOST_ERROR_KIND_IMAGE_INVALID = 3;
+  HOST_ERROR_KIND_LAUNCHER_FAILED = 4;
+  HOST_ERROR_KIND_CAPTURE_FAILED = 5;
+  HOST_ERROR_KIND_DIFF_UNAVAILABLE = 6;
+  HOST_ERROR_KIND_INTERNAL = 7;
+}
+
+enum EvidenceFileKind {
+  EVIDENCE_FILE_KIND_UNSPECIFIED = 0;
+  EVIDENCE_FILE_KIND_RESULT_JSON = 1;
+  EVIDENCE_FILE_KIND_GUEST_EVENTS = 2;
+  EVIDENCE_FILE_KIND_HOST_NETWORK = 3;
+  EVIDENCE_FILE_KIND_OVERLAY_DIFF = 4;
+  EVIDENCE_FILE_KIND_CGROUP_STATS = 5;
+  EVIDENCE_FILE_KIND_CONSOLE = 6;
+}
+
+enum PolicyMode {
+  POLICY_MODE_UNSPECIFIED = 0;
+  POLICY_MODE_SIMULATORS_ONLY = 1;
+  POLICY_MODE_PRODUCTION = 2;
+}
+
+enum HealthStatus {
+  HEALTH_STATUS_UNSPECIFIED = 0;
+  HEALTH_STATUS_HEALTHY = 1;
+  HEALTH_STATUS_DEGRADED = 2;
+  HEALTH_STATUS_UNHEALTHY = 3;
+}
+
+enum AdmissionMode {
+  ADMISSION_MODE_UNSPECIFIED = 0;
+  ADMISSION_MODE_OPEN = 1;
+  ADMISSION_MODE_DRAIN = 2;
+  ADMISSION_MODE_CLOSED = 3;
+}
+
+enum CancelReasonCode {
+  CANCEL_REASON_CODE_UNSPECIFIED = 0;
+  CANCEL_REASON_CODE_CONTROL_PLANE_REQUEST = 1;
+  CANCEL_REASON_CODE_OPERATOR_REQUEST = 2;
+  CANCEL_REASON_CODE_SHUTDOWN = 3;
+}
