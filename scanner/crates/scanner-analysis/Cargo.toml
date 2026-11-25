@@ -7,3 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 scanner-core = { path = "../scanner-core" }
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -25,6 +25,9 @@ __pycache__/
 coverage.xml
 htmlcov/
 
+# Rust workspace build output
+/scanner/target/
+
 # Virtualenvs. Listed explicitly instead of relying on the self-ignoring
 # .gitignore that uv writes inside .venv/, so the exclusion is a property of
 # this repository rather than of whichever tool happened to create the venv.
