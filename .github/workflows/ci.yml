@@ -72,6 +72,34 @@ jobs:
         working-directory: scanner
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  scanner-fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-24
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.12.0
+
+      - name: Fuzz guest frame decoder
+        working-directory: scanner/fuzz
+        run: cargo fuzz run guest_frame -- -max_total_time=5
+
+      - name: Fuzz host policy parser
+        working-directory: scanner/fuzz
+        run: cargo fuzz run host_policy -- -max_total_time=5
+
+      - name: Fuzz run manifest parser
+        working-directory: scanner/fuzz
+        run: cargo fuzz run run_manifest -- -max_total_time=5
+
+      - name: Fuzz host injection validator
+        working-directory: scanner/fuzz
+        run: cargo fuzz run host_injection -- -max_total_time=5
+
   alembic-check:
     runs-on: ubuntu-latest
 

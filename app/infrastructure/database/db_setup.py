@@ -1,8 +1,8 @@
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine, AsyncSession
-
 
 from app.core.config import settings
+
 if not settings.DATABASE_URL_ASYNC:
     raise RuntimeError(
         "DATABASE_URL_ASYNC is not set. The application engine reads that name "
@@ -25,11 +25,8 @@ else:
 
 engine = create_async_engine(settings.DATABASE_URL_ASYNC, echo=False, **engine_kwargs)
 SessionLocal = async_sessionmaker(
-    bind=engine,
-    class_=AsyncSession,
-    expire_on_commit=False
-    )
+    bind=engine, class_=AsyncSession, expire_on_commit=False
+)
 
 
 Base = declarative_base()
-

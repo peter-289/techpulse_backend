@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from math import log1p, exp
-from typing import List, Optional
+from datetime import UTC, datetime
+from math import exp, log1p
 
 from app.modules.software_management.domain.entities.software import Software
 
@@ -32,6 +31,7 @@ class ScoredSoftware:
             (``api/routers/software_router.py``) and drops it, so it is a debugging
             and analytics surface only.
     """
+
     software: Software
     score: float
     matched_fields: list[str]
@@ -39,24 +39,24 @@ class ScoredSoftware:
 
 class SearchAlgorithm:
     """Implements a flexible, weighted search algorithm for software candidates.
-    
+
     The algorithm ranks software candidates based on multiple relevance signals:
     1. **Name Matching** - Priority weighting for software name tokens
-    2. **Description Matching** - Secondary weighting for description tokens  
+    2. **Description Matching** - Secondary weighting for description tokens
     3. **Popularity** - Logarithmic scoring based on download count + version count
     4. **Recency** - Exponential decay scoring based on creation time
     5. **Exact Match Bonus** - Boost for whole-word exact matches
-    
+
     Designed for marketplace search where users expect software to be discovered
     by name, with recency and popularity as tie-breakers for ranking.
-    
+
     Args:
         name_weight: Weight applied to name token matches (default: 3.0).
         description_weight: Weight applied to description token matches (default: 1.0).
         popularity_weight: Weight applied to popularity metric (default: 0.5).
         recency_weight: Weight applied to recency metric (default: 0.3).
         exact_match_boost: Bonus score for whole-word exact matches (default: 2.5).
-    
+
     Example:
         >>> algo = SearchAlgorithm()
         >>> candidates = [Software.create(name="Apache", description="Web server...")]
@@ -74,7 +74,7 @@ class SearchAlgorithm:
         exact_match_boost: float = 2.5,
     ):
         """Initialize the search algorithm with configurable signal weights.
-        
+
         All weights are clamped to non-negative values. Consider tuning these based
         on typical user search behavior and business requirements.
         """
@@ -87,60 +87,63 @@ class SearchAlgorithm:
     @staticmethod
     def _tokens(text: str) -> list[str]:
         """Extract and normalize tokens from text for matching.
-        
+
         Uses improved tokenization that handles:
         - Unicode word characters
         - Apostrophes (e.g., "don't" → ["don", "t"])
         - Hyphens (e.g., "machine-learning" → ["machine", "learning"])
         - Numbers and underscores
-        
+
         Args:
             text: Input text to tokenize (case-insensitive).
-        
+
         Returns:
             List of normalized lowercase tokens.
         """
         if not text:
             return []
-        
+
         import re
+
         # Improved regex: matches word characters, apostrophes (as separate tokens), hyphens
         # This handles common software naming patterns and edge cases
         tokens = re.findall(r"[\w']+|[\w-]+", text.lower())
         return [token for token in tokens if token]  # Remove any empty tokens
 
-    def rank(self, candidates: list[Software], query: Optional[str] = None) -> list[ScoredSoftware]:
+    def rank(
+        self, candidates: list[Software], query: str | None = None
+    ) -> list[ScoredSoftware]:
         """Rank software candidates by relevance to the search query.
-        
+
         Implements a weighted scoring algorithm that balances multiple relevance signals.
         The algorithm is deterministic and side-effect free, making it suitable for
         concurrent use and caching.
-        
+
         Args:
             candidates: List of Software entities to rank.
             query: Search query string. Empty or None queries return all candidates
                 ranked by popularity and recency only.
-        
+
         Returns:
             List of ScoredSoftware instances sorted by relevance score (highest first).
             Empty list if candidates is empty.
-        
+
         Raises:
             TypeError: If candidates is not a list or contains invalid types.
-            
+
         Performance:
             O(N*M) where N=candidates and M=query_tokens. For large candidate sets,
             consider pre-filtering or implementing pagination at the service layer.
         """
         if not candidates:
             return []
-        
+
         # Handle empty/invalid queries gracefully - rank by relevance signals only
         query_normalized = (query or "").strip()
         query_tokens = self._tokens(query_normalized) if query_normalized else []
-        
-        now = datetime.now(timezone.utc)
-        scored: List[ScoredSoftware] = []
+
+        now = datetime.now(UTC)
+        scored: list[ScoredSoftware] = []
 
         for software in candidates:
             contributions = self._score_contributions(
@@ -150,14 +153,20 @@ class SearchAlgorithm:
                 now=now,
             )
 
-            scored.append(ScoredSoftware(
-                software=software,
-                score=float(sum(contributions.values())),
-                matched_fields=[name for name, value in contributions.items() if value > 0.0],
-            ))
+            scored.append(
+                ScoredSoftware(
+                    software=software,
+                    score=float(sum(contributions.values())),
+                    matched_fields=[
+                        name for name, value in contributions.items() if value > 0.0
+                    ],
+                )
+            )
 
         # Sort by relevance score (highest first) with tie-breaking by name match count
-        scored.sort(key=lambda x: (-x.score, -sum(1 for f in x.matched_fields if f == "name")))
+        scored.sort(
+            key=lambda x: (-x.score, -sum(1 for f in x.matched_fields if f == "name"))
+        )
         return scored
 
     def _score_contributions(
@@ -239,61 +248,63 @@ class SearchAlgorithm:
             ),
         }
 
-    def _calculate_description_score(self, software: Software, query_tokens: list[str]) -> float:
+    def _calculate_description_score(
+        self, software: Software, query_tokens: list[str]
+    ) -> float:
         """Calculate description relevance score.
-        
+
         Args:
             software: Software entity to evaluate.
             query_tokens: Tokenized query.
-        
+
         Returns:
             Description relevance score.
         """
         if not query_tokens or not software.description:
             return 0.0
-        
+
         desc_tokens = self._tokens(software.description)
         matches = sum(1 for token in query_tokens if token in desc_tokens)
-        
+
         return self.description_weight * matches
 
     def _calculate_popularity_score(self, software: Software) -> float:
         """Calculate popularity-based relevance score.
-        
+
         Uses logarithmic scaling to prevent high-traffic software from dominating
         rankings disproportionately while still rewarding popularity.
-        
+
         Args:
             software: Software entity to evaluate.
-        
+
         Returns:
             Popularity relevance score.
         """
         # Get download count with safe default
         download_count = getattr(software, "download_count", 0) or 0
-        
-        # Get version count with safe default  
+
+        # Get version count with safe default
         version_count = len(getattr(software, "versions", []) or [])
-        
+
         pop_metric = download_count + version_count
-        
+
         if pop_metric <= 0:
             return 0.0
-            
+
         # Apply logarithmic scaling: each order of magnitude has diminishing returns
         return self.popularity_weight * log1p(pop_metric)
 
     def _calculate_recency_score(self, software: Software, now: datetime) -> float:
         """Calculate recency-based relevance score using exponential decay.
-        
+
         Newer software gets higher scores with exponential decay over time.
         The half-life is approximately 1 year (365 days) - balances freshness
         without being overly punitive toward older but established software.
-        
+
         Args:
             software: Software entity to evaluate.
             now: Current timestamp for age calculation.
-        
+
         Returns:
             Recency relevance score, or 0.0 if creation date is unavailable.
         """

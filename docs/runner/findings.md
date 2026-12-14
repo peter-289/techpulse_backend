@@ -1,7 +1,9 @@
 # Scanner Runner Gate 1 Findings
 
-Status: Design input; implementation has not started. Human Gate 1 review is
-required before adding runner code or changing any existing interface.
+Status: Gate 1 design package committed; the user approved implementation of
+non-privileged Phase 3 foundations. This document records the original
+inspection and does not authorize privileged integration or real payload
+execution.
 
 Inspection date: 25 Nov 2026.
 
@@ -104,10 +106,21 @@ profile, evidence, and outcome data.
 | Sinkhole | Named network profiles, configured destination/ports, host routes, and independent sinkhole-health signal. The sinkhole implementation is out of scope. |
 | Performance | Whether the proposed p95 boot/teardown targets apply to the selected host, image and concurrency profile; measure only on the designated KVM host. |
 
-## Gate status
+## Gate status and implementation boundary
 
-This inspection and the accompanying proposed threat model, ADRs, protobuf,
-and guest protocol are design artifacts only. No runner code, Firecracker
-integration, privileged operation, host service, or real payload execution is
-authorized by this Gate 1 package. Resolve the contract gaps and confirmations
-and obtain human review before implementation.
+The Gate 1 findings, threat model, proposed ADRs, protobuf, and guest protocol
+were committed as design artifacts. Subsequent approval is limited to
+non-privileged Phase 3 foundations: lifecycle and policy types, payload
+stream/signature validation, the separate postcard protocol codec and
+stateful guest protocol and outgoing injection validators, a deadline-bound
+async stream channel, golden vectors for every v1 message type, a fake VM
+backend, fuzz harnesses, and a CI smoke-fuzz job. These components do not
+open sockets, launch VMs, or execute payloads.
+
+The following are still absent and remain outside the approved implementation
+boundary: Firecracker/jailer integration, privileged launcher or host service,
+network namespace enforcement, filesystem image reader, socket transport,
+production authorization, designated-host KVM tests, and real payload
+execution. Production mode fails closed. Resolve the listed confirmations and
+obtain the required subsequent review before expanding beyond these
+non-privileged foundations.

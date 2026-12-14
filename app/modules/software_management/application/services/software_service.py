@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import inspect
 import logging
 from pathlib import Path
 from typing import Sequence
@@ -31,10 +29,6 @@ from app.modules.software_management.domain.ports.download_signer import (
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
-from app.modules.software_management.domain.ports.malware_scanner import (
-    MalwareScanner,
-    ScanResult,
-)
 from app.modules.software_management.domain.ports.storage import Storage
 from app.modules.software_management.domain.ports.unit_of_work import (
     SoftwareManagementUnitOfWork,
@@ -55,14 +49,12 @@ class SoftwareService:
         *,
         download_service: DownloadService | None = None,
         storage: Storage | None = None,
-        malware_scanner: MalwareScanner | None = None,
         unit_of_work: SoftwareManagementUnitOfWork | None = None,
         category_service: CategoryService | None = None,
         event_publisher: DomainEventPublisher | None = None,
     ) -> None:
         self._download_service = download_service
         self._storage = storage
-        self._malware_scanner = malware_scanner
         self._uow = unit_of_work
         self._category_service = category_service
         self._event_publisher = event_publisher
@@ -124,7 +116,10 @@ class SoftwareService:
         software = await self.get(software_id)
         normalized = action.strip().lower()
         if normalized == 'approve':
-            software.publish()
+            raise SoftwareDomainError(
+                "Administrator approval cannot publish software. Publication "
+                "requires a verified Safe scanner report."
+            )
         elif normalized in {'reject', 'archive'}:
             software.archive()
         elif normalized in {'quarantine', 'suspend'}:
@@ -504,15 +499,6 @@ class SoftwareService:
 
         content_type = uploaded.content_type or "application/octet-stream"
         self._validate_artifact_upload(uploaded=uploaded, filename=filename, content_type=content_type)
-        scan = await self._scan_file(
-            file_path=uploaded.temp_path,
-            filename=filename,
-            sha256=uploaded.sha256,
-            content_type=content_type,
-        )
-        if not scan.is_clean:
-            raise SoftwareDomainError(scan.reason or "Malware detected.")
-
         storage_key = f"software/{software.id}/versions/{version.id}/{uuid4()}/{filename}"
         self._storage.save(storage_key=storage_key, source_path=uploaded.temp_path)
 
@@ -524,12 +510,9 @@ class SoftwareService:
             size_bytes=uploaded.size_bytes,
             mime_type=content_type,
             filename=filename,
-            status=ArtifactStatus.ACTIVE,
+            status=ArtifactStatus.SCAN_PENDING,
             created_at=version.created_at,
             updated_at=version.updated_at,
-            scan_provider=scan.provider,
-            scan_reference=scan.reference,
-            scan_completed_at=version.updated_at,
         )
         return artifact
 
@@ -564,31 +547,3 @@ class SoftwareService:
         if not safe or safe in {".", ".."}:
             raise SoftwareDomainError("Unsafe artifact filename.")
         return safe
-
-    async def _scan_file(
-        self,
-        *,
-        file_path: Path,
-        filename: str,
-        sha256: str,
-        content_type: str,
-    ) -> ScanResult:
-        if self._malware_scanner is None:
-            return ScanResult(is_clean=True, provider="noop", reference=sha256)
-
-        scan_method = self._malware_scanner.scan_file
-        if inspect.iscoroutinefunction(scan_method):
-            return await scan_method(
-                file_path=file_path,
-                filename=filename,
-                sha256=sha256,
-                content_type=content_type,
-            )
-
-        return await asyncio.to_thread(
-            scan_method,
-            file_path=file_path,
-            filename=filename,
-            sha256=sha256,
-            content_type=content_type,
-        )

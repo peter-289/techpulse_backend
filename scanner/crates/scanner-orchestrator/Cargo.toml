@@ -5,4 +5,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 [dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
 scanner-core = { path = "../scanner-core" }
+scanner-sandbox = { path = "../scanner-sandbox" }
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

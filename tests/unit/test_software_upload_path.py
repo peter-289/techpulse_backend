@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.infrastructure.storage.local_artifact_stager import LocalArtifactStager
-from app.modules.shared.enums import SoftwareVisibility, VersionStatus
+from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
 from app.modules.software_management.application.services.software_service import SoftwareService
 from app.modules.software_management.domain.entities.software import Software
 from app.modules.software_management.domain.events.events import (
@@ -105,7 +105,7 @@ def stager() -> LocalArtifactStager:
     return LocalArtifactStager()
 
 
-async def test_upload_version_attaches_the_artifact_and_publishes(stager) -> None:
+async def test_upload_version_holds_artifact_until_scan_is_verified(stager) -> None:
     software = _software()
     repo = _FakeRepo(software)
     publisher = _RecordingPublisher()
@@ -124,15 +124,16 @@ async def test_upload_version_attaches_the_artifact_and_publishes(stager) -> Non
         release_notes="first",
     )
 
-    assert version.status is VersionStatus.PUBLISHED
+    assert version.status is VersionStatus.DRAFT
     assert [a.filename for a in version.artifacts] == ["package.zip"]
+    assert version.artifacts[0].status is ArtifactStatus.SCAN_PENDING
     assert repo.saved == [software]
     assert len(list(service._storage.saved)) == 1
 
     kinds = [type(e) for e in publisher.published]
     assert ArtifactAddedToVersion in kinds
     assert VersionAddedEvent in kinds
-    assert VersionPublishedEvent in kinds
+    assert VersionPublishedEvent not in kinds
     # dispatch drains the aggregate
     assert software.pull_events() == []
 
@@ -199,5 +200,21 @@ async def test_download_dispatch_failure_does_not_fail_the_upload(stager) -> Non
         release_notes="",
     )
 
-    assert version.status is VersionStatus.PUBLISHED
+    assert version.status is VersionStatus.DRAFT
     assert SemVer.parse("4.0.0") == version.number
+
+
+async def test_admin_approval_cannot_publish_software() -> None:
+    software = _software()
+    repo = _FakeRepo(software)
+    service = SoftwareService(unit_of_work=_FakeUow(repo))
+
+    with pytest.raises(SoftwareDomainError, match="cannot publish software"):
+        await service.review_admin(
+            software_id=software.id,
+            action="approve",
+            actor_id=uuid4(),
+        )
+
+    assert software.status.value == "draft"
+    assert repo.saved == []

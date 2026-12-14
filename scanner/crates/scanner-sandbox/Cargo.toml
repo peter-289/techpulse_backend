@@ -8,3 +8,7 @@ rust-version.workspace = true
 [dependencies]
 async-trait.workspace = true
 scanner-core = { path = "../scanner-core" }
+uuid.workspace = true
+
+[lints]
+workspace = true

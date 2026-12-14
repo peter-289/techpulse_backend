@@ -27,6 +27,8 @@ htmlcov/
 
 # Rust workspace build output
 /scanner/target/
+/scanner/fuzz/target/
+/scanner/fuzz/artifacts/
 
 # Virtualenvs. Listed explicitly instead of relying on the self-ignoring
 # .gitignore that uv writes inside .venv/, so the exclusion is a property of

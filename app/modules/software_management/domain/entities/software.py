@@ -315,12 +315,13 @@ class Software(AggregateRoot):
         ``version.add_artifact`` directly could produce a version with a
         persisted artifact and no event announcing it, and the reverse.
 
-        The artifact must already have passed its malware scan; the caller
-        verifies that before constructing it.
+        Pending artifacts can be attached so an upload can be durably held while
+        scanning is outstanding. Publication remains guarded by Version.publish,
+        which requires every attached artifact to be ACTIVE.
         """
-        if artifact.status != ArtifactStatus.ACTIVE:
+        if artifact.status in {ArtifactStatus.DELETED, ArtifactStatus.UPLOADING}:
             raise InvalidStateTransitionError(
-                "Artifact cannot be attached until its malware scan succeeds."
+                "Deleted or uploading artifacts cannot be attached."
             )
         if version.software_id != self.id:
             raise InvalidStateTransitionError(

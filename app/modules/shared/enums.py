@@ -111,6 +111,11 @@ class ArtifactStatus(StrEnum):
     ACTIVE = "active"
     DELETED = "deleted"
     QUARANTINED = "quarantined"
+    SCAN_PENDING = "scan_pending"
+    SCANNING = "scanning"
+    SCAN_FAILED = "scan_failed"
+    BLOCKED_SUSPICIOUS = "blocked_suspicious"
+    REJECTED_MALICIOUS = "rejected_malicious"
 
 
 class AccessType(StrEnum):

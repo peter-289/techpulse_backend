@@ -1,8 +1,7 @@
 # Scanner integration findings
 
-Status: Gate 1 inspection only. The existing Rust workspace and scanner design
-artifacts were read; no scanner runtime API, marketplace integration, migration,
-or infrastructure was added or changed in this gate.
+Status: Fail-closed marketplace hold is implemented; scanner runtime and cloud
+infrastructure remain unavailable.
 
 Inspection date: 25 Nov 2026
 
@@ -11,19 +10,18 @@ Inspection date: 25 Nov 2026
 The marketplace is a Python 3.11 FastAPI service using async SQLAlchemy 2.x,
 Alembic, PostgreSQL in Docker Compose, Redis, and a small in-process lifecycle
 task mechanism. Uploads are streamed in chunks to a local temporary file and
-hashed with SHA-256, but the current upload flow then invokes a synchronous
-scanner adapter before the domain transaction is saved. The current scanner is
-`LocalHeuristicScanner`: it reads only the first 1 MiB and searches for the
-EICAR test markers. A Rust workspace already exists under
+hashed with SHA-256. Before the fail-closed hold was added, upload processing
+invoked a synchronous local heuristic that read only the first 1 MiB and
+searched for EICAR test markers. A Rust workspace already exists under
 `scanner/`, but its API, report schema integration, static-analysis, telemetry,
 and production sandbox components are still mostly placeholders.
 
-When that scanner reports clean, the application creates an `ACTIVE` artifact
-and immediately publishes the version. If no scanner is injected, the service
-returns a clean `noop` result. These are existing fail-open behaviors and are
-not compatible with the approved scanner architecture. They must remain
-unchanged with the scanner feature disabled, and must not be used by a future
-scanner-gated path.
+The marketplace now persists new uploads as `scan_pending`, does not invoke the
+local heuristic, and does not publish their versions. The rescan endpoint returns
+503 until the pull-based integration can issue a verified report. Admin approval
+cannot publish, legacy clean verdicts are rendered as unknown, and unsupported
+platforms are rejected. Shadow/enforce settings are currently refused at startup:
+the private scanner transport and object-storage adapter are not implemented.
 
 ## Existing scanner workspace inspected
 
@@ -37,42 +35,35 @@ lint classes.
 
 Implemented groundwork currently visible in the Rust sources:
 
-- `scanner-core` defines the job-state enum and transition checks, verdict and
-  event kinds, a constructor-validated `SyscallEvent`, sandbox spec/telemetry
-  structs, and `Sandbox` / `SandboxFactory` traits.
-- `scanner-schemas` has request and state/verdict types, with
-  `deny_unknown_fields` on the request. Its current request still requires
-  `callback_url`, which conflicts with the revised pull-based OpenAPI contract;
-  that Rust type must be synchronized after Gate 1 approval. The report type is
-  not represented there.
+- `scanner-core` defines job state transitions, verdict/event types, validated
+  sandbox specs and telemetry, bounded deadlines, verdict-required completion,
+  and cleanup hooks.
+- `scanner-schemas` has request, status, and signed-report types with
+  validation.
 - `scanner-sandbox` has a benign `MockSandbox` which emits a synthetic event
-  and does not open or execute the referenced object. `SandboxGuard` is only a
-  holder/take wrapper; it does not itself guarantee cleanup on drop.
-- `scanner-orchestrator` has an in-memory lifecycle function and a mock happy
-  path plus a timeout/failure cleanup test. It has no durable queue, leases,
-  retry/reaper service, per-state deadlines, or cancellation supervision.
-- `scanner-analysis` has structured counters and a small rules analyzer. The
-  advisory policy currently chooses the model result if either its risk score
-  or verdict rank is higher. That condition can select a lower-ranked verdict
-  when the model score is higher, so the current policy does not yet enforce
-  the required no-downgrade invariant. Analyzer failures are not represented.
-- `scanner-report` signs and verifies caller-supplied bytes and hashes those
-  bytes; canonical JSON serialization and a report model/builder are not
-  implemented.
-- `scanner-api` is an empty Axum placeholder. The execution, static,
-  telemetry, guest-agent, eBPF, and testkit crates contain placeholders only.
-  No object-store reader, hash recheck, HTTP handlers, mTLS, callback sender,
-  durable job persistence, real sandbox, eBPF collector, or executable benign
-  simulator was found.
+  and does not open or execute the referenced object.
+- `scanner-orchestrator` has an in-memory mock lifecycle with timeout and
+  failure-cleanup tests, but no durable queue or real sandbox lifecycle.
+- `scanner-analysis` has structured counters, static-rule analysis, and treats
+  model output as advisory; incomplete rule coverage yields Suspicious.
+- `scanner-static` has bounded hash/signature checks and ZIP metadata/path
+  validation without extraction. This is not a full malware analysis engine.
+- `scanner-report` supports canonical JSON signing and Ed25519 verification.
+- `scanner-testkit` verifies bounded, canonical Ed25519-signed simulator fixtures
+  and converts their validated event records into normalized telemetry. These
+  fixtures are data only; they are not executable payloads and do not produce a
+  Safe verdict.
+- `scanner-api` remains an Axum placeholder. No object-store reader, HTTP
+  handlers, mTLS, durable job persistence, real detonation, or eBPF collector
+  exists.
 
 `docs/scanner/openapi.yaml`, `report.schema.json`, `threat-model.md`, and
 `infrastructure.md`, plus ADRs 0017–0025, already exist in the checkout. They
 are design artifacts, not evidence that the corresponding runtime controls are
 implemented. Their design approval belongs at the next review gate.
 
-The scanner workspace files, some backend files, `Cargo.lock`, and
-`scanner/target/` are already modified or untracked in the worktree. These
-pre-existing changes were inspected but not altered in this inspection step.
+The scanner workspace and several backend files had pre-existing worktree
+changes; the marketplace guardrails described here are additional changes.
 
 ## Backend stack and conventions
 
@@ -93,6 +84,10 @@ Although `arq` is installed, no ARQ worker or queue integration was found in the
 application code or Compose file.
 
 ## Upload path as implemented today
+
+The route still stages and hashes multipart uploads locally. The previous
+synchronous heuristic call has been removed. With the scanner runtime not
+configured, persisted artifacts remain pending and are not publishable.
 
 The primary route is:
 
@@ -137,81 +132,48 @@ or quarantine object-store semantics.
 
 ## Current scan and publish behavior
 
-`SoftwareService._process_artifact()` calls the `MalwareScanner` port before
-storing the artifact. The service passes the local temp path, filename, client
-MIME hint, and staged SHA-256 to the scanner.
+Uploads now persist as `scan_pending`; the local heuristic is not called.
+`Version.publish()` still requires all artifacts to be `ACTIVE`, and the upload
+service auto-publishes only when all artifacts are active. Pending artifacts
+therefore remain held. Administrator `approve` is rejected and cannot publish.
 
-The production composition currently resolves
-`app.infrastructure.external_apis.scanner_service.malware_scanner.get_malware_scanner()`.
-The only configured provider is `local`, implemented by `LocalHeuristicScanner`.
-It reads at most 1 MiB and searches for the EICAR test markers
-`EICAR-STANDARD-ANTIVIRUS-TEST-FILE` and `X5O!P%@AP`. It returns a small
-`MalwareScanResult` containing `is_clean`, provider, reference, and an optional
-reason. No network call, job ID, callback, signed report, timeout, retry, or
-reconciliation exists.
-
-There is also an admin/user-visible rescan route:
+The authenticated rescan route remains available:
 
 `POST /api/v1/security/scan`
 
-It copies an existing artifact from local storage into another local temporary
-file, invokes the same scanner, updates the artifact status, and persists a
-summary report. It is synchronous despite returning HTTP 202. It is not an
-implementation of the approved external scanner contract.
+It returns HTTP 503 until the pull-based scanner can produce a verified Safe
+report. It does not update artifact state or create a clean report.
 
-The critical current behavior is:
+Current upload behavior is:
 
 ```text
-staged upload -> local scan in marketplace process -> save artifact ACTIVE
-               -> if all artifacts ACTIVE, publish version immediately
+staged upload -> save artifact scan_pending -> persist queued/unknown report
+               -> version remains draft and cannot be downloaded
 ```
 
-If no scanner is supplied to `SoftwareService`, `_scan_file()` returns a clean
-`noop` result. That is an explicit fail-open path and must not be used by the
-future scanner-gated flow.
-
-## Domain status mapping currently present
+## Domain status mapping
 
 The existing enums are:
 
 - Software: `draft`, `active`, `suspended`, `archived`, `deleted`.
 - Version: `draft`, `published`, `deprecated`, `revoked`, `archived`, `deleted`.
-- Artifact: `uploading`, `active`, `deleted`, `quarantined`.
+- Artifact: `uploading`, `active`, `deleted`, `quarantined`, `scan_pending`,
+  `scanning`, `scan_failed`, `blocked_suspicious`, `rejected_malicious`.
 
-There are no existing `scanning`, `scan_failed`, `safe`, `suspicious`, or
-`malicious` enum values in the shared enum module.
-
-The software aggregate only permits an artifact to be attached when its status
-is `ACTIVE`. A version is published when all attached artifacts are active.
-Consequently, the current model cannot represent a pending external scan while
-retaining an unpublished upload without adding an additive state/job design.
+Pending and review-blocked artifacts can be attached to a draft version. A
+version is still published only when all attached artifacts are active.
 
 The current scan-report table stores provider, reference, status, verdict,
 severity, reason, error message, and requested/started/completed timestamps.
-Successful upload scans are written as `status=completed` and `verdict=clean`.
+New upload reports are written as `status=queued` and `verdict=unknown`.
+Legacy `clean`/`safe` summaries are rendered as unknown because they lack a
+verifiable signature.
 The model does not currently store the versioned signed JSON report, report
 hash/signature, job ID, schema version, rule/model/image versions, risk score,
-events dropped, or signed-report payload.
+events dropped, or callback replay data.
 
-Suspicious and malicious behavior is therefore not represented as a distinct
-completed verdict today. The only current negative path is a scanner result
-with `is_clean=False`, which raises a domain error before persistence and
-prevents the upload from being created. The approved additive artifact-state
-mapping is:
-
-- Pending and in flight: `scan_pending` then `scanning`.
-- Verified Safe: eligible to become `active`; only this result may pass the
-  enforce-mode publish gate or receive a trust badge.
-- Suspicious: `blocked_suspicious`, unpublished and routed to an explicit admin
-  queue. An admin may approve with a reason, reject, or request a rescan.
-- Malicious: `rejected_malicious`, automatically rejected and unpublished.
-  An override requires a written reason, a second approver, and an audit record.
-- Scan error, timeout, invalid/unsupported input, or unverifiable report:
-  `scan_failed`. Unsupported platforms are rejected at the upload boundary with
-  a clear reason and never receive a Safe verdict.
-
-These are proposed artifact review states; implementation and their exact
-relationship to version status remain gated on design approval.
+The new suspicious/malicious artifact states are additive, but no verified
+scanner-result transition or review queue consumes them yet.
 
 ## Persistence and migrations
 
@@ -243,10 +205,9 @@ artifact/time, software/time, and status/verdict.
 
 There is no scan-job table. A future additive migration will need to preserve
 existing rows and introduce job idempotency, engine job ID, state, attempts,
-timestamps, errors, report reference/hash, and feature-gated ownership of the
-state transition. Version 1 uses polling, so callback nonce/replay columns are
-not needed for scanner results. No migration was added during this inspection
-gate.
+timestamps, errors, report reference/hash, callback replay protection, and
+feature-gated ownership of the state transition. No migration was added during
+this inspection gate.
 
 ## Storage and object-store finding
 
@@ -259,39 +220,34 @@ to a temporary sibling and atomically moved into place. Downloads are streamed
 through the backend after entitlement/access checks and are protected by an
 HMAC-signed URL.
 
-No cloud object store or private quarantine bucket is configured in this
-checkout. The selected design is AWS S3 with separate quarantine, reports, and
-published buckets, distinct KMS keys, Block Public Access, private endpoints,
-and centralized access logging. The scanner role is quarantine read-only,
-reports write-only, and has no published-store permission. The marketplace
-retains authority to publish only after report verification. Confirm the
-marketplace's actual hosting provider and primary region before provisioning;
-the Terraform skeleton is deferred until the design is approved.
+No S3, GCS, Azure Blob, private quarantine bucket, object versioning policy,
+KMS separation, or scanner read-only object-store credential was found.
+The future design must introduce a storage port and provider adapter without
+allowing the scanner to write to the published store.
 
-## Authentication, polling, and future webhook hardening
+## Authentication, internal endpoints, and callbacks
 
 Existing API authentication uses access cookies and bearer-token compatibility,
 with database-backed session revalidation. Role checks are implemented through
 the existing security dependencies. The current scanner/rescan endpoint is
 authenticated as a normal marketplace endpoint; there is no separate
-scanner-service principal, mTLS configuration, or private scanner connection.
-Scanner API v1 is pull-based: the marketplace polls status over mTLS and reads
-the signed report from the private reports bucket. The scanner does not call
-into the marketplace, so scanner callback signature and replay handling are
-not part of v1.
+scanner-service principal, mTLS configuration, private callback listener,
+Ed25519 callback verification, nonce store, or replay window.
 
 The payment webhook pattern described in the task is not present in this
 checkout of the backend. Payment-related exception classes and gateway test
 artifacts exist, but no registered payment webhook route or signature verifier
 was found under `app/`. The closest existing signing convention is the
-HMAC-SHA256 download URL signer and must not be reused as a webhook verifier.
-Build a reusable `webhook_security` module for future webhook consumers, without
-adding payment logic in this work. It must verify a signature over the capped
-raw body before parsing; enforce an approximately five-minute timestamp
-window; atomically reject reused nonces; process deliveries idempotently;
-compare signatures in constant time; return quickly after durable enqueue; and
-allow two active keys during rotation. Module implementation is deferred until
-after Gate 1 design approval.
+HMAC-SHA256 download URL signer, which is not suitable as a replacement for the
+required Ed25519 callback signature and must not be reused for that purpose.
+
+The reusable `app/modules/security/webhook_security.py` module now provides
+raw-body HMAC verification, ±5-minute timestamps, Redis-backed nonce and
+idempotency reservations, constant-time signature comparison, bounded request
+body reading, two-key rotation, and an enqueue-before-acknowledge helper. No
+payment route or callback endpoint was added. A future endpoint must provide a
+durable `enqueue_once` outbox/queue and use its idempotency key to prevent
+duplicate processing.
 
 ## Background processing and reliability implications
 
@@ -303,9 +259,9 @@ process lifetime limitations for a scanner-grade job.
 
 The scanner integration therefore needs a separate durable job mechanism. The
 approved architecture requires the Python marketplace to submit an idempotent
-job after the upload transaction commits, poll/reconcile jobs, bound attempts
-and age, and fail closed on engine outage, timeout, malformed report, hash
-mismatch, signature failure, or schema mismatch.
+job after the upload transaction commits, reconcile missed callbacks, bound
+attempts and age, and fail closed on engine outage, timeout, malformed report,
+hash mismatch, signature failure, or schema mismatch.
 
 ## Security and fail-closed gaps to carry into design gate
 
@@ -314,95 +270,69 @@ applied in this gate:
 
 1. The scanner currently runs inside the Python marketplace process.
 2. The default local scanner can return clean on a prefix-only heuristic.
-3. A missing scanner dependency is treated as clean (`noop`).
-4. Upload persistence and publication are synchronous and immediate.
-5. The binary is kept on local filesystem storage, not a private quarantine
+3. There is no asynchronous job state machine, idempotency key, signed report,
+   hash verification, or reconciliation worker.
+4. The binary is kept on local filesystem storage, not a private quarantine
    object store.
-6. There is no SHA-256 recheck after storage retrieval to defeat swap-after-
+5. There is no SHA-256 recheck after storage retrieval to defeat swap-after-
    check attacks.
-7. There is no asynchronous job state machine, idempotency key, polling client,
-   report signature/hash verification, or reconciliation worker.
-8. Existing scan reports are summaries and cannot hold the required signed,
+6. Existing scan reports are summaries and cannot hold the required signed,
    versioned audit report.
-9. The current archive/type validation does not implement the scanner threat
+7. The current archive/type validation does not implement the scanner threat
    controls for bombs, links, nesting, or parser limits.
-10. The existing `ArtifactStatus.ACTIVE`/version publication invariant needs an
-    additive pending/failed integration path rather than direct reuse for
-    scanner jobs.
+8. Pending, scanning, failed, suspicious-blocked, and malicious-rejected
+   artifact states now exist, but no scanner result transition or review queue
+   consumes them yet.
 
-The integration mode must default to `off`, preserving existing behavior.
-`shadow` submits jobs and stores results without gating current publication;
-`enforce` gates publication on a verified Safe report matching the stored
-SHA-256. A separate environment allow-list defaults to
-`development,staging`; startup must refuse non-off mode elsewhere. The backend
-uses `development` rather than `dev` for its development environment name.
-Production also requires the real micro-VM backend and explicit human approval.
+The integration flag defaults off. Until the pull-based scanner and private
+object storage are implemented, uploads are held in `scan_pending`; they are not
+silently treated as Safe. Shadow/enforce mode fails at startup rather than
+falling back to the local heuristic.
 
-## Confirmed and unresolved assumptions
+## User-approved v1 decisions
 
-### Confirmed from code
+- Linux only. Windows and macOS uploads must be rejected explicitly; they are
+  never scanned or marked Safe.
+- AWS S3 is the default storage provider. Use separate quarantine, reports, and
+  published buckets with public access blocked, distinct KMS keys, access
+  logging, and private VPC endpoints. The scanner role is read-only on
+  quarantine, write-only on reports, and has no published-bucket access.
+- Use Terraform/OpenTofu and a dedicated scanner account under the AWS
+  Organization, separate logging and state/locking accounts, and separate
+  staging and production accounts at minimum. Dev runs mock sandbox only.
+  Detonation requires bare metal in an isolated subnet with egress denied and
+  an SCP preventing that boundary from being reopened.
+- Integration modes are `off`, `shadow`, and `enforce`; non-off operation is
+  allow-listed to dev/staging, and production remains blocked until a human
+  changes that guard. v1 is pull-based: the marketplace polls job status and
+  verifies the signed report; no scanner callback exists in v1.
+- Safe alone permits publication and the trust badge. Malicious is rejected
+  with vendor-safe reasons. Suspicious stays blocked for explicit admin review;
+  review actions require a reason and cannot publish. Any future malicious
+  override requires a written reason, a second approver, and an audit record.
+- Proposed retention defaults are quarantine Safe copies 7 days after verified
+  publication; rejected/Malicious binaries 90 days; failed/invalid submissions
+  14 days; reports listing lifetime plus 24 months; normalized telemetry 90
+  days; guest artifacts deleted at teardown, except Suspicious/Malicious
+  artifacts retained encrypted for 30 days; scanner logs 90 days hot and 12
+  months archived. Counsel must confirm these defaults.
+- Keep data in the marketplace's primary region without cross-region
+  replication unless data-protection obligations require otherwise. Vendor
+  terms must disclose that submissions are executed and analyzed.
+- No payment logic is in scope. Build a reusable marketplace
+  `webhook_security` module for future reuse: raw-body signature verification,
+  five-minute timestamp tolerance, nonce replay protection, idempotency,
+  constant-time comparison, body-size cap, quick 2xx acknowledgement, and
+  two-key rotation.
 
-- Backend framework: FastAPI/Uvicorn.
-- ORM/database: async SQLAlchemy with PostgreSQL in Compose and Alembic.
-- Queue: no scanner queue/worker is wired; Redis and ARQ are installed but
-  unused for this purpose.
-- Current storage: local filesystem adapter.
-- Current upload limit default: 5 GiB; staging chunk default: 1 MiB.
-- Current scanner: local EICAR-marker heuristic.
-- Existing scan report table: `security_scan_reports`.
-- Existing product states: software/version/artifact enums listed above.
-- Current publish behavior: all-active artifacts cause immediate version
-  publication.
+## Remaining implementation boundary
 
-### Decisions supplied for the design revision
-
-- AWS S3 is the default selection for the scanner's single object-storage
-  provider. If deployment discovery confirms the marketplace already runs on
-  another cloud, use that provider's equivalent consistently across the scanner.
-  Terraform or OpenTofu will provision a dedicated provider account/project,
-  with separate development, staging, and production environments preferred
-  and a separate logging account.
-- Linux is the only supported phase-one target. Unsupported platforms are
-  explicitly rejected and never treated as Safe.
-- Suspicious submissions are blocked for admin review; Malicious submissions
-  are auto-rejected, with a reasoned, second-approver, audited override only.
-- The meaning of admin approval/override for publication remains unresolved
-  against the original Safe-only publishing hard stop. No manual action may
-  bypass the Safe report gate pending explicit resolution (proposed ADR 0028).
-- The environment-driven integration mode is `off` / `shadow` / `enforce`;
-  startup refuses non-off mode unless the environment is allow-listed.
-  `development,staging` are the proposed defaults, matching the backend's
-  `development` spelling. Production is blocked by default.
-- AWS PrivateLink plus mTLS is preferred for AWS-hosted marketplace traffic;
-  VPN/WireGuard is the non-AWS option. Peering is only a PrivateLink fallback.
-- Retention durations are proposed defaults pending counsel/privacy review.
-- Scanner API v1 is pull-based: marketplace polls status, then reads and
-  verifies the signed report from the private reports bucket. No callback route
-  or callback URL is part of v1.
-- No payment webhook exists. A shared `webhook_security` module is planned for
-  later integration work; it will not include payment logic.
-
-### Remaining questions before infrastructure implementation
-
-1. What cloud hosts the deployed marketplace, and what is its primary region?
-   The checkout itself only confirms local Docker Compose.
-2. Are proposed retention durations, single-region residency, and vendor terms
-   acceptable under counsel/privacy review?
-3. May CI run the mock-only end-to-end feature flow with an explicit
-   `development` environment override, while normal `test` remains outside the
-   runtime allow-list?
-4. Confirm the Terraform state account/bucket and locking method, and the
-   cross-account IAM/VPC endpoint policy details, during infrastructure review.
-5. Approve the layered egress design in proposed ADR 0027: network controls
-   block packets while the SCP prevents unauthorized changes.
-6. Resolve the admin-review policy conflict in proposed ADR 0028: can an admin
-   publish a Suspicious or Malicious submission without a new verified Safe
-   report, or are admin actions limited to rejecting, rescanning, or documenting
-   a non-publishing exception?
-
-## Gate 1 recommendation
-
-The OpenAPI contract, threat model, infrastructure design, existing ADRs, and
-proposed amendments now reflect the supplied decisions. Review these documents
-and the remaining questions above before extending the Rust workspace,
-implementing `webhook_security`, adding migrations, or creating infrastructure.
+The current checkout still lacks the scanner HTTP API, private S3 adapters and
+IAM policies, mTLS deployment, report retrieval, wiring of the signed-report
+verifier and binary-hash binding into the marketplace, durable jobs and polling,
+Terraform/account infrastructure, and review-queue/audit workflows. A strict
+Ed25519/schema/hash/identity verification helper exists but is not yet on the
+upload or publication path. Configuration deliberately refuses shadow/enforce
+until the private transport and object-storage adapter exist. Uploads remain
+pending and cannot publish; the scanner is not operational and must not be
+represented as such.

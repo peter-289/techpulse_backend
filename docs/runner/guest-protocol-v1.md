@@ -1,8 +1,10 @@
 # Runner Guest Protocol v1
 
-Status: Proposed wire contract for Gate 1 review. It is not compatible with
-the existing JSON codec in `scanner-guest-agent`; no implementation is
-authorized before Gate 1 approval.
+Status: Gate 1 design approved for non-privileged Phase 3 implementation.
+The host-side codec, stateful validators, and deadline-bound async stream
+channel exist in `scanner-guest-proto`. The channel does not create sockets.
+This is not a deployable runner protocol: no vsock connector, guest agent,
+Firecracker integration, or real payload execution is implemented.
 
 ## Transport and framing
 
@@ -19,7 +21,9 @@ authorized before Gate 1 approval.
   order, maximum lengths, and all integer widths are frozen by the v1
   implementation and golden test vectors. A malformed body is never retried
   as another message type.
-- Each read has a deadline. The host allocates only from host policy limits;
+- Each complete frame read and write has a host-configured deadline. A stream
+  that times out or fails is discarded; it is never resynchronized. The host
+  allocates only from host policy limits;
   guest-declared sizes/counts are checked before use and never size an
   allocation.
 - All guest data, including `Hello`, `Exit`, event bytes, and protocol errors,
@@ -47,9 +51,9 @@ unless a field is explicitly opaque bytes.
 | `Shutdown` | 12 | host → guest | empty | Best effort during teardown; never relied on for cleanup. |
 
 `InjectionMode`, `ExitKind`, and `GuestErrorCode` are closed enums. Unknown
-discriminants are rejected. The exact enum members and mapping to
-`RunResult.outcome` are part of the v1 golden vectors and must be approved
-before implementation.
+discriminants are rejected. Their encoded members are defined in
+`scanner-guest-proto`; golden vectors and mapping to `RunResult.outcome`
+remain to be reviewed before protocol integration.
 
 ## Run manifest encoding
 
@@ -64,17 +68,29 @@ before implementation.
 5. `working_directory:Option<String>` — normalized relative path
 
 Every string/count has a policy maximum. Absolute paths, parent components,
-control characters, disallowed environment keys, duplicate variables,
-symlink escapes, excessive arguments, and unsupported schema versions fail
-closed. The host chooses the fixed guest operation; no manifest field names a
-host executable or host path.
+control characters, disallowed environment keys, duplicate or unsorted
+environment variables, excessive arguments, and unsupported schema versions
+fail closed. The host chooses the fixed guest operation; no manifest field
+names a host executable or host path.
 
-The API manifest and the guest representation must normalize to the same
-versioned internal value before signature verification. Proposed signature
-input is domain-separated and binds the raw 32-byte payload SHA-256 and the
-SHA-256 of the canonical v1 manifest encoding. Key ID, canonicalization,
-domain bytes, and rotation rules require Gate 1 approval; do not treat this
-proposal as an existing testkit contract.
+The runner core currently validates this manifest and hashes its compact
+`serde_json` serialization after conversion to a JSON value (maximum 64 KiB).
+The simulator-only Ed25519 signature message is the exact concatenation:
+
+1. `techpulse-runner-payload-v1\0`
+2. `key_id_length:u8`
+3. UTF-8 key ID bytes
+4. raw 32-byte payload SHA-256
+5. raw 32-byte SHA-256 of the validated manifest serialization
+
+The verifier only accepts a digest produced after exact-size streaming hash
+verification. This runner-specific format does not reuse or alter the
+existing testkit signature format. Production signing keys, rotation, and
+host authorization remain unimplemented.
+
+The API manifest and guest representation still require a separately
+specified, reviewed mapping to the same validated internal value before any
+guest-side implementation is accepted.
 
 ## Message order
 
@@ -103,16 +119,28 @@ The current `scanner-guest-agent` crate is JSON/base64-based with a
 big-endian length prefix and different version/message fields, a 64 KiB frame
 cap, and 32 KiB chunks. It lacks the Appendix A handshake and injection
 messages. It is not this protocol and must not be extended by accidental
-field reuse. Gate 1 must choose a new crate/version and migration plan.
+field reuse. Phase 3 adds the separate `scanner-guest-proto` crate; a guest
+agent migration plan and any compatibility bridge remain to be designed.
 
-## Required tests before implementation can be accepted
+## Implementation status and remaining tests
 
-- Golden vectors for every message and frame boundary.
-- Round-trip, truncated, oversized, extra-byte, unknown-version/type/enum,
-  wrong-direction, invalid-order, sequence-gap, duplicate-sequence, bad
-  heartbeat, and timeout tests.
-- Chunk boundaries, empty/final chunk, exact-size, whole-object hash,
-  manifest canonicalization, and signature tampering tests.
-- Property/fuzz coverage for frame length, postcard bodies, and run manifest.
-- KVM protocol tests only on the designated host with signed harmless
-  simulators; CI uses fakes only.
+The codec has unit tests for host-frame round trips, direction checks, malformed
+lengths/versions/types/bodies, chunk bounds and stateful injection ordering,
+exact-size chunk boundaries, protocol order, image and payload hash binding,
+heartbeat ordering, event sequence gaps, and evidence-budget drop-and-continue
+behavior. The async channel is tested with fragmented frames, oversized
+lengths, truncation, read/write deadlines, and dropping streams after failure.
+Runner-core tests cover manifest validation,
+streamed size/hash verification, simulator signature binding, manifest
+tampering, and lifecycle teardown requirements. Three cargo-fuzz targets cover
+frame decoding, host policy parsing, manifest parsing, and host injection
+validation; they compile, but fuzz execution has not been run in this Windows
+environment. Fixed golden vectors cover every v1 message type in both
+directions, including exact frame headers, postcard bodies, and round-trip
+decoding. Frame-length tests accept the 1 MiB maximum and reject one byte over.
+
+Remaining before a protocol implementation can be accepted: fuzz execution in
+CI; a per-VM-vsock connector and ownership/integration layer; and protocol
+integration tests on a designated Linux host using only harmless signed
+simulators. CI remains fake-only. No KVM or real-payload test is authorized
+here.

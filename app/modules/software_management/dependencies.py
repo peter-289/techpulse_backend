@@ -23,10 +23,6 @@ from app.infrastructure.database.unit_of_work import UnitOfWork
 from app.infrastructure.events.logging_event_publisher import (
     LoggingDomainEventPublisher,
 )
-from app.infrastructure.external_apis.scanner_service.malware_scanner import (
-    MalwareScanner,
-    get_malware_scanner,
-)
 from app.infrastructure.storage.local_artifact_stager import LocalArtifactStager
 from app.modules.shared.container import signer, storage
 from app.modules.shared.dependencies import get_unit_of_work
@@ -70,11 +66,6 @@ def get_event_publisher() -> DomainEventPublisher:
     return event_publisher
 
 
-# === GET SCANNER ===
-def get_scanner() -> MalwareScanner:
-    return get_malware_scanner()
-
-
 # === GET CATEGORY SERVICE ===
 def get_category_service(
     unit_of_work: UnitOfWork = Depends(get_unit_of_work),
@@ -95,7 +86,6 @@ def get_download_service(
 def get_software_service(
     download_service: DownloadService = Depends(get_download_service),
     storage: Storage = Depends(get_storage),
-    malware_scanner: MalwareScanner = Depends(get_scanner),
     unit_of_work: UnitOfWork = Depends(get_unit_of_work),
     category_service: CategoryService = Depends(get_category_service),
     event_publisher: DomainEventPublisher = Depends(get_event_publisher),
@@ -103,7 +93,6 @@ def get_software_service(
     return SoftwareService(
         download_service=download_service,
         storage=storage,
-        malware_scanner=malware_scanner,
         unit_of_work=unit_of_work,
         category_service=category_service,
         event_publisher=event_publisher,

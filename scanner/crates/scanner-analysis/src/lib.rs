@@ -149,12 +149,12 @@ fn structured_features(telemetry: &Telemetry) -> StructuredFeatures {
     let network_attempts = telemetry
         .events()
         .iter()
-        .filter(|event| matches!(*event.kind(), EventKind::NetworkAttempt))
+        .filter(|event| matches!(event.kind(), EventKind::NetworkAttempt))
         .count() as u64;
     let processes_spawned = telemetry
         .events()
         .iter()
-        .filter(|event| matches!(*event.kind(), EventKind::Process))
+        .filter(|event| matches!(event.kind(), EventKind::Process))
         .count() as u64;
     StructuredFeatures {
         network_attempts,

@@ -1,10 +1,8 @@
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -15,9 +13,19 @@ _VALID_ENVIRONMENTS = {"development", "staging", "production", "test"}
 #: the seeded superuser, where the value is the only thing standing between an
 #: unauthenticated caller and the admin API.
 _PLACEHOLDER_PASSWORDS = {
-    "change_me", "changeme", "changeit", "password", "admin",
-    "secret", "replace_me", "replaceme", "placeholder", "todo",
-    "admin123", "password123", "letmein",
+    "change_me",
+    "changeme",
+    "changeit",
+    "password",
+    "admin",
+    "secret",
+    "replace_me",
+    "replaceme",
+    "placeholder",
+    "todo",
+    "admin123",
+    "password123",
+    "letmein",
 }
 
 _MIN_SUPERUSER_PASSWORD_LENGTH = 12
@@ -33,6 +41,7 @@ def _split_origins(raw: str) -> list[str]:
         if clean and clean not in origins:
             origins.append(clean)
     return origins
+
 
 def _normalize_smtp_host(value: str) -> str:
     host = (value or "").strip()
@@ -74,7 +83,6 @@ class AppSettings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
-
 
     # Core
     DATABASE_URL_ASYNC: str = ""
@@ -119,11 +127,9 @@ class AppSettings(BaseSettings):
     ENVIRONMENT: str = "development"
     SERVE_API_DOCS: bool | None = None
 
-
     @property
     def is_production(self) -> bool:
         return self.ENVIRONMENT == "production"
-
 
     @property
     def api_docs_enabled(self) -> bool:
@@ -136,7 +142,6 @@ class AppSettings(BaseSettings):
         if self.SERVE_API_DOCS is not None:
             return self.SERVE_API_DOCS
         return not self.is_production
-
 
     @property
     def REDIS_URL(self) -> str:
@@ -157,7 +162,6 @@ class AppSettings(BaseSettings):
 
         return f"redis://{auth}{host}:{self.REDIS_PORT}/{self.REDIS_DB}"
 
-
     # Email
     EMAIL_FROM: str = "no-reply@techpulse.local"
     EMAIL_SUBJECT: str = "Welcome to Tech Pulse"
@@ -167,7 +171,7 @@ class AppSettings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_USE_TLS: bool = False
     SMTP_USE_SSL: bool = False
-    SMTP_VALIDATE_CERTS: bool =False
+    SMTP_VALIDATE_CERTS: bool = False
 
     # URLs
     BASE_URL: str = "http://127.0.0.1:8000"
@@ -202,6 +206,7 @@ class AppSettings(BaseSettings):
     MALWARE_SCAN_PROVIDER: str = "local"
     MALWARE_SCAN_API_URL: str = ""
     MALWARE_SCAN_API_KEY: str = ""
+    SCANNER_INTEGRATION_MODE: str = "off"
 
     # Authentication
     ALGORITHM: str = "HS256"
@@ -275,22 +280,42 @@ class AppSettings(BaseSettings):
     @model_validator(mode="after")
     def normalize_and_validate(self) -> "AppSettings":
         self.ENVIRONMENT = (self.ENVIRONMENT or "development").strip().lower()
+        if self.ENVIRONMENT == "dev":
+            self.ENVIRONMENT = "development"
         if self.ENVIRONMENT not in _VALID_ENVIRONMENTS:
             raise RuntimeError(
                 f"ENVIRONMENT must be one of {sorted(_VALID_ENVIRONMENTS)}."
             )
+        self.SCANNER_INTEGRATION_MODE = (
+            (self.SCANNER_INTEGRATION_MODE or "off").strip().lower()
+        )
+        if self.SCANNER_INTEGRATION_MODE not in {"off", "shadow", "enforce"}:
+            raise RuntimeError(
+                "SCANNER_INTEGRATION_MODE must be one of: off, shadow, enforce."
+            )
+        if self.SCANNER_INTEGRATION_MODE != "off" and self.ENVIRONMENT not in {
+            "development",
+            "staging",
+        }:
+            raise RuntimeError(
+                "Scanner integration above off is allowed only in dev or staging."
+            )
 
         # Database URLs
-        self.DATABASE_URL_ASYNC= _normalize_database_url(self.DATABASE_URL_ASYNC)
+        self.DATABASE_URL_ASYNC = _normalize_database_url(self.DATABASE_URL_ASYNC)
         self.DATABASE_URL_SYNC = _normalize_database_url(self.DATABASE_URL_SYNC)
 
         # Log management
         self.LOG_LEVEL = (self.LOG_LEVEL or "INFO").upper()
         self.LOG_DIR = _resolve_path(self.LOG_DIR, "logs")
-        self.LOG_FILE_PATH = _resolve_path(self.LOG_FILE_PATH, str(Path(self.LOG_DIR) / "app.log"))
+        self.LOG_FILE_PATH = _resolve_path(
+            self.LOG_FILE_PATH, str(Path(self.LOG_DIR) / "app.log")
+        )
 
         # Backend URL/ upload root & package storage backend
-        self.BACKEND_URL = (self.BACKEND_URL or self.BASE_URL or "http://127.0.0.1:8000").strip()
+        self.BACKEND_URL = (
+            self.BACKEND_URL or self.BASE_URL or "http://127.0.0.1:8000"
+        ).strip()
         self.UPLOAD_ROOT = _resolve_path(self.UPLOAD_ROOT, "storage")
         self.PACKAGE_STORAGE_BACKEND = (self.PACKAGE_STORAGE_BACKEND or "local").lower()
 
@@ -310,10 +335,9 @@ class AppSettings(BaseSettings):
             cookie_domain = ""
         self.COOKIE_DOMAIN = cookie_domain or None
 
-        is_local_http = (
-            (self.BACKEND_URL or "").lower().startswith("http://")
-            or (self.FRONTEND_URL or "").lower().startswith("http://")
-        )
+        is_local_http = (self.BACKEND_URL or "").lower().startswith("http://") or (
+            self.FRONTEND_URL or ""
+        ).lower().startswith("http://")
         if is_local_http:
             self.COOKIE_SECURE = False
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
@@ -329,9 +353,18 @@ class AppSettings(BaseSettings):
         if self.PACKAGE_STORAGE_BACKEND not in {"local", "object"}:
             raise RuntimeError("PACKAGE_STORAGE_BACKEND must be 'local' or 'object'.")
         if self.PAYMENT_PROVIDER not in {"manual"}:
-            raise RuntimeError("PAYMENT_PROVIDER must be 'manual' until a provider adapter is configured.")
+            raise RuntimeError(
+                "PAYMENT_PROVIDER must be 'manual' until a provider adapter is configured."
+            )
         if self.MALWARE_SCAN_PROVIDER not in {"local"}:
-            raise RuntimeError("MALWARE_SCAN_PROVIDER must be 'local' until a scanner adapter is configured.")
+            raise RuntimeError(
+                "MALWARE_SCAN_PROVIDER must be 'local' until a scanner adapter is configured."
+            )
+        if self.SCANNER_INTEGRATION_MODE != "off":
+            raise RuntimeError(
+                "Scanner shadow/enforce modes cannot start until the pull-based "
+                "scanner transport and private object-storage adapter are configured."
+            )
         if self.COOKIE_SAMESITE not in {"lax", "strict", "none"}:
             raise RuntimeError("COOKIE_SAMESITE must be one of: lax, strict, none.")
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
@@ -344,7 +377,6 @@ class AppSettings(BaseSettings):
         _assert_min_secret("PASSWORD_RESET_SECRET", self.PASSWORD_RESET_SECRET or "")
         self._validate_superuser_credentials()
         self._validate_production_cors()
-
 
     def _validate_production_cors(self) -> None:
         """A production deployment must name a real frontend origin.
@@ -369,7 +401,6 @@ class AppSettings(BaseSettings):
                     f"authenticated calls. Set FRONTEND_URL to the public "
                     f"frontend origin."
                 )
-
 
     def _validate_superuser_credentials(self) -> None:
         """Refuse to seed an admin from a template or trivially weak password.
@@ -405,6 +436,9 @@ class AppSettings(BaseSettings):
 
 settings = AppSettings()
 
+
 def _assert_min_secret(name: str, value: str, min_len: int = 32) -> None:
     if not value or len(value.strip()) < min_len:
-        raise RuntimeError(f"{name} must be set and at least {min_len} characters long.")
+        raise RuntimeError(
+            f"{name} must be set and at least {min_len} characters long."
+        )

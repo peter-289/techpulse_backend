@@ -1,28 +1,39 @@
 import typing
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.user.infrastructure.persistence.repository.user_repo import (
-    SQLAlchemyUserRepository,
+from app.modules.authentication.domain.ports.unit_of_work import (
+    AuthenticationUnitOfWork,
+)
+from app.modules.resource.domain.ports.unit_of_work import ResourceUnitOfWork
+from app.modules.resource.infrastructure.persistence.repositories.resource_repo import (
+    SQLAlchemyResourceRepository,
+)
+from app.modules.security.domain.ports.unit_of_work import SecurityUnitOfWork
+from app.modules.security.infrastructure.persistence.repositories.audit_repo import (
+    SQLAlchemyAuditRepository,
+)
+from app.modules.software_management.domain.ports.unit_of_work import (
+    SoftwareManagementUnitOfWork,
+)
+from app.modules.software_management.infrastructure.persistence.repositories.category_repo import (
+    CategoryRepository,
+)
+from app.modules.software_management.infrastructure.persistence.repositories.sqlalchemy_software_repository import (
+    SQLAlchemySoftwareRepository,
+)
+from app.modules.user.domain.ports.unit_of_work import UserUnitOfWork
+from app.modules.user.infrastructure.persistence.repository.chat_message_repo import (
+    SQLAlchemyChatMessageRepository,
 )
 from app.modules.user.infrastructure.persistence.repository.session_repo import (
     SQLAlchemySessionRepository,
 )
-from app.modules.user.infrastructure.persistence.repository.chat_message_repo import (
-    SQLAlchemyChatMessageRepository,
+from app.modules.user.infrastructure.persistence.repository.user_repo import (
+    SQLAlchemyUserRepository,
 )
-from app.modules.resource.infrastructure.persistence.repositories.resource_repo import (
-    SQLAlchemyResourceRepository,
-)
-from app.modules.security.infrastructure.persistence.repositories.audit_repo import SQLAlchemyAuditRepository
-from app.modules.software_management.infrastructure.persistence.repositories.sqlalchemy_software_repository import SQLAlchemySoftwareRepository
-from app.modules.software_management.infrastructure.persistence.repositories.category_repo import CategoryRepository
-from app.modules.authentication.domain.ports.unit_of_work import AuthenticationUnitOfWork
-from app.modules.resource.domain.ports.unit_of_work import ResourceUnitOfWork
-from app.modules.security.domain.ports.unit_of_work import SecurityUnitOfWork
-from app.modules.software_management.domain.ports.unit_of_work import SoftwareManagementUnitOfWork
-from app.modules.user.domain.ports.unit_of_work import UserUnitOfWork
 
 
 class UnitOfWork:
@@ -53,10 +64,9 @@ class UnitOfWork:
         self._session_repo = None
         self._chat_message_repo = None
         self._resource_repo = None
-        self._audit_repo = None         
+        self._audit_repo = None
         self._software_repo = None
         self._category_repo = None
-        
 
     @property
     def user_repo(self) -> SQLAlchemyUserRepository:
@@ -81,13 +91,13 @@ class UnitOfWork:
         if self._resource_repo is None:
             self._resource_repo = SQLAlchemyResourceRepository(self.session)
         return self._resource_repo
-    
+
     @property
     def audit_repo(self) -> SQLAlchemyAuditRepository:
         if self._audit_repo is None:
             self._audit_repo = SQLAlchemyAuditRepository(self.session)
         return self._audit_repo
-        
+
     @property
     def software_repo(self) -> SQLAlchemySoftwareRepository:
         if self._software_repo is None:
@@ -100,10 +110,7 @@ class UnitOfWork:
             self._category_repo = CategoryRepository(self.session)
         return self._category_repo
 
-
-    
     async def commit(self) -> None:
-
         """Commit the current transaction to the database."""
         # TODO: Add an event dispacther for domain events.
         await self.session.commit()
@@ -136,12 +143,12 @@ class UnitOfWork:
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Exit context manager - automatically commits or rollbacks transaction.
-        
+
         Args:
             exc_type: Exception type if an exception occurred.
             exc_val: Exception value if an exception occurred.
             exc_tb: Exception traceback if an exception occurred.
-            
+
         If an exception occurred, the transaction is rolled back.
         Otherwise, the transaction is committed.
         """
@@ -180,9 +187,7 @@ def _verify_port_conformance() -> None:
         SecurityUnitOfWork,
     ):
         missing = sorted(
-            name
-            for name in _protocol_members(port)
-            if not hasattr(UnitOfWork, name)
+            name for name in _protocol_members(port) if not hasattr(UnitOfWork, name)
         )
         if missing:
             raise TypeError(
@@ -200,8 +205,7 @@ def _protocol_members(port: type) -> set[str]:
         names.update(
             name
             for name, value in vars(base).items()
-            if not name.startswith("_")
-            or name in {"__aenter__", "__aexit__"}
+            if not name.startswith("_") or name in {"__aenter__", "__aexit__"}
         )
     return names
 

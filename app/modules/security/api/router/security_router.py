@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import inspect
-import os
-import tempfile
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -19,13 +15,9 @@ from app.infrastructure.database.models.software import (
     SoftwareVersionModel,
 )
 from app.infrastructure.database.models.security_scan_report import SecurityScanReportModel
-from app.modules.security.application.services.scan_report_service import record_rescan_report
 from app.modules.security.dependencies import CurrentUser, get_current_user
 from app.modules.shared.dependencies import get_db
 from app.modules.shared.enums import SoftwareVisibility
-from app.modules.software_management.dependencies import get_scanner, get_storage
-from app.modules.software_management.domain.ports.malware_scanner import MalwareScanner
-from app.modules.software_management.domain.ports.storage import Storage
 
 router = APIRouter(prefix="/api/v1/security", tags=["Security"])
 
@@ -37,9 +29,9 @@ class ScanRequest(BaseModel):
 def _scan_status(status: str | None) -> tuple[str, str]:
     value = (status or "").lower()
     if value == "active":
-        return "completed", "clean"
+        return "completed", "unknown"
     if value == "quarantined":
-        return "completed", "malicious"
+        return "completed", "unknown"
     if value == "deleted":
         return "completed", "unknown"
     return "queued", "unknown"
@@ -88,6 +80,8 @@ def _artifact_item(
     if report is not None:
         scan_status = report.status
         verdict = report.verdict
+        if verdict.lower() in {"clean", "safe"}:
+            verdict = "unknown"
     return {
         "id": report.id if report is not None else artifact.id,
         "artifact_id": artifact.id,
@@ -213,59 +207,12 @@ async def get_scan_report(
 @router.post("/scan", status_code=status.HTTP_202_ACCEPTED)
 async def rescan_artifact(
     payload: ScanRequest,
-    session: AsyncSession = Depends(get_db),
-    current_user: CurrentUser = Depends(get_current_user),
-    scanner: MalwareScanner = Depends(get_scanner),
-    storage: Storage = Depends(get_storage),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    rows = await _visible_artifacts(session, current_user, limit=1, artifact_id=payload.artifact_id)
-    if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found")
-    artifact, version, software = rows[0]
-
-    temporary_path = ""
-    try:
-        with tempfile.NamedTemporaryFile(prefix="techpulse-scan-", suffix=".bin", delete=False) as temporary:
-            temporary_path = temporary.name
-            with storage.open(storage_key=artifact.storage_key) as source:
-                while chunk := source.read(1024 * 1024):
-                    temporary.write(chunk)
-        try:
-            scan_method = scanner.scan_file
-            arguments = {
-                "file_path": temporary_path,
-                "filename": artifact.file_name,
-                "sha256": artifact.file_hash,
-                "content_type": artifact.content_type,
-            }
-            if inspect.iscoroutinefunction(scan_method):
-                result = await scan_method(**arguments)
-            else:
-                result = await asyncio.to_thread(scan_method, **arguments)
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="Security scanner unavailable") from exc
-    finally:
-        if temporary_path:
-            try:
-                os.unlink(temporary_path)
-            except FileNotFoundError:
-                pass
-
-    artifact.status = "ACTIVE" if result.is_clean else "QUARANTINED"
-    artifact.quarantine_reason = None if result.is_clean else result.reason
-    await session.commit()
-    await session.refresh(artifact)
-    report = await record_rescan_report(
-        session,
-        artifact_id=artifact.id,
-        software_id=software.id,
-        version_id=version.id,
-        provider=result.provider,
-        reference=result.reference,
-        is_clean=result.is_clean,
-        reason=result.reason,
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Pull-based scanner integration is not configured; no Safe verdict can be issued.",
     )
-    return _artifact_item(artifact, version, software, report)
 
 
 @router.get("/summary")

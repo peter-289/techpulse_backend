@@ -6,6 +6,7 @@ import logging.config
 from pathlib import Path
 
 from uvicorn.config import LOGGING_CONFIG as UVICORN_LOGGING_CONFIG
+
 from app.core.config import settings
 
 
@@ -51,7 +52,7 @@ def configure_logging() -> None:
     logging_config["handlers"]["access"]["level"] = log_level
 
     # File handlers — use SEPARATE files to avoid RotatingFileHandler conflicts
-    log_file_default = log_file.with_suffix(".app.log")      # or .error.log
+    log_file_default = log_file.with_suffix(".app.log")  # or .error.log
     log_file_access = log_file.with_suffix(".access.log")
 
     logging_config["handlers"]["file_default"] = {
@@ -90,7 +91,7 @@ def configure_logging() -> None:
         "propagate": False,
     }
 
-    # Your application logger
+    # Application logger
     logging_config["loggers"]["app"] = {
         "handlers": ["default", "file_default"],
         "level": log_level,
@@ -107,5 +108,7 @@ def configure_logging() -> None:
 
     logging.getLogger("app").info(
         "Logging configured | level=%s | app_log=%s | access_log=%s",
-        log_level, log_file_default, log_file_access
+        log_level,
+        log_file_default,
+        log_file_access,
     )

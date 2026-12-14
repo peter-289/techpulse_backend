@@ -1,35 +1,40 @@
 import logging
+
 from app.core.logging_setup import configure_logging
 
 # Configure logging
 configure_logging()
 logger = logging.getLogger(__name__)
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pathlib import Path
-
 
 from app.core.config import settings
+from app.core.lifespan import app_lifespan
 from app.exceptions.handlers import register_exception_handlers
-from app.modules.security.audit_middleware import AuditMiddleware
-
-
-from app.modules.user.api.router.user_router import router as user_router
+from app.modules.analytics.analytics_router import router as analytics_router
 from app.modules.authentication.auth_router import router as auth_router
-from app.modules.user.api.router.support_chat_router import router as support_chat_router
-
 from app.modules.resource.api.routers.resources_router import router as resource_router
 from app.modules.security.api.router.admin_router import router as admin_router
-from app.modules.user.api.router.admin_user_router import router as admin_user_router
-from app.modules.software_management.api.routers.software_admin_router import router as software_admin_router
 from app.modules.security.api.router.security_router import router as security_router
-from app.modules.analytics.analytics_router import router as analytics_router
-from app.modules.software_management.api.routers.software_router import router as software_management_router
-from app.modules.software_management.api.routers.category_router import router as category_router
-
-from app.core.lifespan import app_lifespan
+from app.modules.security.audit_middleware import AuditMiddleware
+from app.modules.software_management.api.routers.category_router import (
+    router as category_router,
+)
+from app.modules.software_management.api.routers.software_admin_router import (
+    router as software_admin_router,
+)
+from app.modules.software_management.api.routers.software_router import (
+    router as software_management_router,
+)
+from app.modules.user.api.router.admin_user_router import router as admin_user_router
+from app.modules.user.api.router.support_chat_router import (
+    router as support_chat_router,
+)
+from app.modules.user.api.router.user_router import router as user_router
 
 
 class IterableFastAPI(FastAPI):
@@ -74,6 +79,7 @@ def _normalize_origins(raw_origins: str) -> list[str]:
             normalized.append(clean)
     return normalized
 
+
 # Origins
 origins = _normalize_origins(settings.FRONTEND_URL)
 # The loopback fallbacks are a development convenience. In production they are
@@ -99,12 +105,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(AuditMiddleware, )
+app.add_middleware(
+    AuditMiddleware,
+)
 
 
 # ===========================================================================================
 # -------------------- ROUTES ---------------------------------------------------------------
-# Root 
+# Root
 @app.get("/")
 async def read_root():
     return {
@@ -112,6 +120,7 @@ async def read_root():
         "status": "Running",
         "documentation": "/docs",
     }
+
 
 # Health check
 @app.get("/health")

@@ -4,6 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 scanner-core = { path = "../scanner-core" }
-scanner-sandbox = { path = "../scanner-sandbox" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rand_core.workspace = true
+
+[lints]
+workspace = true

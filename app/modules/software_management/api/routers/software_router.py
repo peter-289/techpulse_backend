@@ -4,20 +4,48 @@ from typing import BinaryIO
 from urllib.parse import quote
 from uuid import UUID
 
-
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import RedirectResponse, StreamingResponse
-from starlette.background import BackgroundTask
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
-from app.modules.software_management.domain.ports.download_signer import (
-    SIGNED_DOWNLOAD_ROUTE,
+from app.infrastructure.database.models.software import (
+    SoftwareArtifactModel,
+    SoftwareModel,
+    SoftwareVersionModel,
+)
+from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.security.application.services.scan_report_service import (
+    record_upload_scan_reports,
 )
 from app.modules.security.dependencies import (
     CurrentUser,
     get_abuse_protection,
     get_current_user,
+)
+from app.modules.shared.dependencies import get_db
+from app.modules.shared.enums import SoftwareVisibility
+from app.modules.software_management.api.errors import http_error
+from app.modules.software_management.api.presenters import software_item, version_item
+from app.modules.software_management.application.services.download_service import (
+    DownloadService,
+)
+from app.modules.software_management.application.services.search_service import (
+    SearchService,
+)
+from app.modules.software_management.application.services.software_service import (
+    SoftwareService,
 )
 from app.modules.software_management.dependencies import (
     get_artifact_stager,
@@ -26,31 +54,42 @@ from app.modules.software_management.dependencies import (
     get_software_service,
     upload_limits,
 )
-
-from app.modules.software_management.domain.exceptions import SoftwareAccessDeniedError, SoftwareDomainError
-from app.modules.shared.enums import SoftwareVisibility
-from app.modules.shared.dependencies import get_db
-from app.infrastructure.database.models.software import SoftwareArtifactModel, SoftwareModel, SoftwareVersionModel
+from app.modules.software_management.domain.exceptions import (
+    SoftwareAccessDeniedError,
+    SoftwareDomainError,
+)
+from app.modules.software_management.domain.ports.artifact_stager import ArtifactStager
+from app.modules.software_management.domain.ports.download_signer import (
+    SIGNED_DOWNLOAD_ROUTE,
+)
+from app.modules.software_management.domain.value_objects import (
+    OwnedSoftwareCard,
+    SemVer,
+)
 from app.modules.software_management.schema.software_schema import (
+    ArtifactBrowserResponse,
     ArtifactResponse,
-    SoftwareRead,
     SoftwarePricingUpdate,
+    SoftwareRead,
     SoftwareSummary,
     SoftwareUploadResponse,
     SoftwareVersionRead,
-    ArtifactBrowserResponse,
 )
-from app.modules.software_management.domain.ports.artifact_stager import ArtifactStager
-from app.modules.software_management.domain.value_objects import OwnedSoftwareCard, SemVer
-from app.modules.software_management.api.presenters import software_item, version_item
-from app.modules.software_management.api.errors import http_error
-from app.modules.software_management.application.services.software_service import SoftwareService
-from app.modules.software_management.application.services.download_service import DownloadService
-from app.modules.software_management.application.services.search_service import SearchService
-from app.modules.security.abuse_protection import AbuseProtection
-from app.modules.security.application.services.scan_report_service import record_upload_scan_reports
 
 router = APIRouter(prefix="/api/v1/software-management", tags=["software-management"])
+
+_UNSUPPORTED_PLATFORM_MESSAGE = (
+    "Only Linux software is supported in scanner v1. Windows and macOS "
+    "submissions cannot be scanned or published."
+)
+
+
+def _validate_target_platform(target_platform: str) -> None:
+    if target_platform.strip().lower() != "linux":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_UNSUPPORTED_PLATFORM_MESSAGE,
+        )
 
 
 # List softwares for a user
@@ -173,12 +212,14 @@ async def upload_software_package(
     price_cents: int = Form(0),
     currency: str = Form("KES"),
     release_notes: str = Form(""),
+    target_platform: str = Form("linux"),
     files: list[UploadFile] = File(...),
     stager: ArtifactStager = Depends(get_artifact_stager),
     service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> SoftwareUploadResponse:
+    _validate_target_platform(target_platform)
     uploads = [
         stager.stage(file.file, file.filename or "package.bin", content_type=file.content_type, limits=upload_limits)
         for file in files
@@ -253,12 +294,14 @@ async def upload_version(
     software_id: UUID,
     version: str = Form(...),
     release_notes: str = Form(""),
+    target_platform: str = Form("linux"),
     files: list[UploadFile] = File(...),
     stager: ArtifactStager = Depends(get_artifact_stager),
     service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> SoftwareVersionRead:
+    _validate_target_platform(target_platform)
     uploads = [
         stager.stage(file.file, file.filename or "package.bin", content_type=file.content_type, limits=upload_limits)
         for file in files
