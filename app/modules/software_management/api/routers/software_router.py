@@ -118,7 +118,10 @@ async def list_artifacts(
 ) -> list[ArtifactBrowserResponse]:
     statement = (
         select(SoftwareArtifactModel, SoftwareVersionModel, SoftwareModel)
-        .join(SoftwareVersionModel, SoftwareVersionModel.id == SoftwareArtifactModel.version_id)
+        .join(
+            SoftwareVersionModel,
+            SoftwareVersionModel.id == SoftwareArtifactModel.version_id,
+        )
         .join(SoftwareModel, SoftwareModel.id == SoftwareVersionModel.software_id)
         .where(
             SoftwareArtifactModel.status != "DELETED",
@@ -160,7 +163,9 @@ async def list_artifacts(
             sha256=artifact.file_hash,
             content_type=artifact.content_type,
             status=artifact.status.lower(),
-            scan_status="completed" if artifact.status.upper() in {"ACTIVE", "QUARANTINED"} else "queued",
+            scan_status="completed"
+            if artifact.status.upper() in {"ACTIVE", "QUARANTINED"}
+            else "queued",
             quarantine_reason=artifact.quarantine_reason,
             created_at=artifact.created_at,
             updated_at=artifact.updated_at,
@@ -175,9 +180,12 @@ async def software_summary(
     current_user: CurrentUser = Depends(get_current_user),
 ) -> SoftwareSummary:
     """Return workspace metrics for the authenticated user's software."""
-    total_packages, total_versions, published_versions, total_downloads = await service.summary_for_user(
-        current_user.user_id
-    )
+    (
+        total_packages,
+        total_versions,
+        published_versions,
+        total_downloads,
+    ) = await service.summary_for_user(current_user.user_id)
     return SoftwareSummary(
         total_packages=total_packages,
         total_versions=total_versions,
@@ -201,7 +209,11 @@ async def get_software(
     return software_item(software, viewer_user_id=current_user.user_id)
 
 
-@router.post("/upload", response_model=SoftwareUploadResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/upload",
+    response_model=SoftwareUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 # Upload software package
 async def upload_software_package(
     category_id: UUID = Form(...),
@@ -221,7 +233,12 @@ async def upload_software_package(
 ) -> SoftwareUploadResponse:
     _validate_target_platform(target_platform)
     uploads = [
-        stager.stage(file.file, file.filename or "package.bin", content_type=file.content_type, limits=upload_limits)
+        stager.stage(
+            file.file,
+            file.filename or "package.bin",
+            content_type=file.content_type,
+            limits=upload_limits,
+        )
         for file in files
     ]
     try:
@@ -268,8 +285,6 @@ async def upload_software_package(
     )
 
 
-
-
 @router.get("/{software_id}/versions")
 # List versions
 async def list_versions(
@@ -283,13 +298,17 @@ async def list_versions(
             software_id=software_id,
             user_id=_current_user.user_id,
             limit=limit,
-            )
+        )
     except SoftwareDomainError as exc:
         raise http_error(exc) from exc
     return [version_item(version) for version in versions]
 
 
-@router.post("/{software_id}/versions/upload", response_model=SoftwareVersionRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{software_id}/versions/upload",
+    response_model=SoftwareVersionRead,
+    status_code=status.HTTP_201_CREATED,
+)
 async def upload_version(
     software_id: UUID,
     version: str = Form(...),
@@ -303,7 +322,12 @@ async def upload_version(
 ) -> SoftwareVersionRead:
     _validate_target_platform(target_platform)
     uploads = [
-        stager.stage(file.file, file.filename or "package.bin", content_type=file.content_type, limits=upload_limits)
+        stager.stage(
+            file.file,
+            file.filename or "package.bin",
+            content_type=file.content_type,
+            limits=upload_limits,
+        )
         for file in files
     ]
     try:
@@ -367,9 +391,10 @@ async def update_pricing(
     return software_item(software, viewer_user_id=current_user.user_id)
 
 
-
 # Deprecate a software version
-@router.post("/{software_id}/versions/{version}/deprecate", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{software_id}/versions/{version}/deprecate", status_code=status.HTTP_202_ACCEPTED
+)
 async def deprecate_version(
     software_id: UUID,
     version: str,
@@ -387,8 +412,11 @@ async def deprecate_version(
         raise http_error(exc) from exc
     return {"status": "deprecated", "version": version}
 
+
 # Revoke a version
-@router.post("/{software_id}/versions/{version}/revoke", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{software_id}/versions/{version}/revoke", status_code=status.HTTP_202_ACCEPTED
+)
 async def revoke_version(
     software_id: UUID,
     version: str,
@@ -407,7 +435,9 @@ async def revoke_version(
     return {"status": "revoked", "version": version}
 
 
-@router.post("/{software_id}/versions/{version}/archive", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{software_id}/versions/{version}/archive", status_code=status.HTTP_202_ACCEPTED
+)
 async def archive_version(
     software_id: UUID,
     version: str,
@@ -426,7 +456,9 @@ async def archive_version(
     return {"status": "archived", "version": version}
 
 
-@router.get("/{software_id}/versions/{version}/artifacts", response_model=list[ArtifactResponse])
+@router.get(
+    "/{software_id}/versions/{version}/artifacts", response_model=list[ArtifactResponse]
+)
 async def list_version_artifacts(
     software_id: UUID,
     version: str,
@@ -445,11 +477,17 @@ async def list_version_artifacts(
     except SoftwareDomainError as exc:
         raise http_error(exc) from exc
 
-    if not software.is_public() and not software.is_owned_by(current_user.user_id) and not await service.has_purchase(
-        software_id=software_id,
-        user_id=current_user.user_id,
+    if (
+        not software.is_public()
+        and not software.is_owned_by(current_user.user_id)
+        and not await service.has_purchase(
+            software_id=software_id,
+            user_id=current_user.user_id,
+        )
     ):
-        raise http_error(SoftwareDomainError("A purchase is required to view artifacts."))
+        raise http_error(
+            SoftwareDomainError("A purchase is required to view artifacts.")
+        )
 
     return [
         ArtifactResponse(
@@ -487,7 +525,9 @@ async def download_artifact(
         )
     except SoftwareDomainError as exc:
         raise http_error(exc) from exc
-    return RedirectResponse(url=artifactURL.url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    return RedirectResponse(
+        url=artifactURL.url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+    )
 
 
 @router.get("/{software_id}/versions/{version}/download")
@@ -514,7 +554,6 @@ async def download_version(
     return RedirectResponse(url=url.url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
-
 # Search endpoint
 @router.get("/search")
 async def search(
@@ -524,7 +563,7 @@ async def search(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     service: SoftwareService = Depends(get_software_service),
-    category_service = Depends(get_category_service),
+    category_service=Depends(get_category_service),
 ) -> dict:
     """Search packages with optional category slug and comma-separated tags.
 
@@ -550,18 +589,30 @@ async def search(
 
     search_service = SearchService(repository=service.repository)
     try:
-        results, total = await search_service.search(q, category_id=category_id, tags=tag_list, limit=limit, offset=offset)
+        results, total = await search_service.search(
+            q, category_id=category_id, tags=tag_list, limit=limit, offset=offset
+        )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
     items = [
-        software_item(r.software, viewer_user_id=r.software.owner_id)
-        .model_copy(update={"viewer_has_access": r.software.is_public() or r.software.price.amount_cents == 0})
+        software_item(r.software, viewer_user_id=r.software.owner_id).model_copy(
+            update={
+                "viewer_has_access": r.software.is_public()
+                or r.software.price.amount_cents == 0
+            }
+        )
         for r in results
     ]
     scores = [r.score for r in results]
 
-    return {"items": [item.model_dump() for item in items], "scores": scores, "total": total, "limit": limit, "offset": offset}
+    return {
+        "items": [item.model_dump() for item in items],
+        "scores": scores,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 #: Bytes read per iteration while streaming an artifact out of storage. Fixed
@@ -586,9 +637,7 @@ SIGNED_DOWNLOAD_ROUTE_SUFFIX = "/storage/download"
 #: 404s, and nothing else in the codebase would notice. Checked at import so a
 #: change to either one fails here rather than in a client's browser. Read from
 #: the router so the check covers the prefix FastAPI actually mounts under.
-assert (
-    f"{router.prefix}{SIGNED_DOWNLOAD_ROUTE_SUFFIX}" == SIGNED_DOWNLOAD_ROUTE
-), (
+assert f"{router.prefix}{SIGNED_DOWNLOAD_ROUTE_SUFFIX}" == SIGNED_DOWNLOAD_ROUTE, (
     "the signed artifact route declared by this router and the one the signer "
     f"builds URLs from disagree: router "
     f"{router.prefix + SIGNED_DOWNLOAD_ROUTE_SUFFIX!r} != signer {SIGNED_DOWNLOAD_ROUTE!r}"
@@ -664,6 +713,10 @@ def _content_disposition(storage_key: str) -> str:
     """
     filename = PurePosixPath(storage_key).name or "artifact.bin"
     # A quote or a newline in the filename would break out of the header value.
-    escaped = filename.replace('"', "").replace("\\", "").replace("\r", "").replace("\n", "")
-    ascii_fallback = escaped.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    escaped = (
+        filename.replace('"', "").replace("\\", "").replace("\r", "").replace("\n", "")
+    )
+    ascii_fallback = (
+        escaped.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    )
     return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(escaped, safe='')}"

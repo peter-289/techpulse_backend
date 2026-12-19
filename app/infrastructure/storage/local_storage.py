@@ -10,8 +10,8 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
 from typing import BinaryIO
+from urllib.parse import quote
 
 from app.modules.software_management.domain.ports.download_signer import (
     SIGNED_DOWNLOAD_METHODS,
@@ -66,7 +66,9 @@ class StorageSettings:
 
     backend_url: str
     storage_root: str
-  #  signing_secret: str
+
+
+#  signing_secret: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,7 @@ class DownloadUrlSignerSettings:
     signing_secret: str
     default_expiry_seconds: int = 900
     download_path: str = SIGNED_DOWNLOAD_ROUTE
+
 
 logger = logging.getLogger(__name__)
 
@@ -200,78 +203,76 @@ class HmacDownloadUrlSigner(DownloadSigner):
 
         self._settings = settings
 
-    def create_url(
-        self,
-        *,
-        storage_key: str,
-        method: str = "GET") -> SignedDownloadUrl:
-            """ Generate a temporary signed download URL.
+    def create_url(self, *, storage_key: str, method: str = "GET") -> SignedDownloadUrl:
+        """Generate a temporary signed download URL.
 
-            The generated URL is cryptographically signed and bound to:
-             - the storage key
-             - the HTTP method
-             - an expiration timestamp
+        The generated URL is cryptographically signed and bound to:
+         - the storage key
+         - the HTTP method
+         - an expiration timestamp
 
-            Binding all three is what stops a valid token being replayed against
-            a different artifact, a different verb, or after it expires. The key
-            is part of the signed payload, so it cannot be swapped in the URL
-            without invalidating the signature.
+        Binding all three is what stops a valid token being replayed against
+        a different artifact, a different verb, or after it expires. The key
+        is part of the signed payload, so it cannot be swapped in the URL
+        without invalidating the signature.
 
-            The URL itself conveys no authorization; callers are responsible for
-            ensuring the requester is permitted to download the referenced object
-            before invoking this method.
+        The URL itself conveys no authorization; callers are responsible for
+        ensuring the requester is permitted to download the referenced object
+        before invoking this method.
 
-            Args:
-               storage_key:
-                   Logical identifier of the stored object.
+        Args:
+           storage_key:
+               Logical identifier of the stored object.
 
 
-               expires_in_seconds:
-                   Lifetime of the signed URL.
+           expires_in_seconds:
+               Lifetime of the signed URL.
 
-               method:
-                   HTTP method the signature is valid for.
+           method:
+               HTTP method the signature is valid for.
 
-            Returns:
-                A SignedDownloadUrl containing the generated URL and its expiration.
+        Returns:
+            A SignedDownloadUrl containing the generated URL and its expiration.
 
-            Raises:
-                ValueError:
-                    If the storage key is malformed, or ``method`` is not a
-                    method signed URLs may be bound to.
-            """
-            _expiry_seconds = self._settings.default_expiry_seconds
-            if _expiry_seconds <= 0:
-                raise ValueError("Expiration must be greater than zero seconds.")
+        Raises:
+            ValueError:
+                If the storage key is malformed, or ``method`` is not a
+                method signed URLs may be bound to.
+        """
+        _expiry_seconds = self._settings.default_expiry_seconds
+        if _expiry_seconds <= 0:
+            raise ValueError("Expiration must be greater than zero seconds.")
 
-            key = self._validate_storage_key(storage_key=storage_key)
-            method = self._normalize(method)
-            if method not in SIGNED_DOWNLOAD_METHODS:
-                raise ValueError(
-                    f"Signed download URLs cannot be bound to method {method!r}."
-                )
-
-            expires_at = int(self._calculate_expiry(expires_in_seconds=_expiry_seconds).timestamp())
-
-            payload = self._build_payload(
-                method=method,
-                storage_key=key,
-                expires_at=expires_at,
+        key = self._validate_storage_key(storage_key=storage_key)
+        method = self._normalize(method)
+        if method not in SIGNED_DOWNLOAD_METHODS:
+            raise ValueError(
+                f"Signed download URLs cannot be bound to method {method!r}."
             )
 
-            token = self._sign_payload(payload=payload)
+        expires_at = int(
+            self._calculate_expiry(expires_in_seconds=_expiry_seconds).timestamp()
+        )
 
-            # Generate download URL
-            url = self._build_url(
-                storage_key=key,
-                expires_at=expires_at,
-                token=token,
-            )
-            return SignedDownloadUrl(
-                url=url,
-                expires_at=expires_at,
-                token=token,
-            )
+        payload = self._build_payload(
+            method=method,
+            storage_key=key,
+            expires_at=expires_at,
+        )
+
+        token = self._sign_payload(payload=payload)
+
+        # Generate download URL
+        url = self._build_url(
+            storage_key=key,
+            expires_at=expires_at,
+            token=token,
+        )
+        return SignedDownloadUrl(
+            url=url,
+            expires_at=expires_at,
+            token=token,
+        )
 
     def verify_token(
         self,
@@ -279,7 +280,7 @@ class HmacDownloadUrlSigner(DownloadSigner):
         storage_key: str,
         expires: int,
         token: str,
-        method: str="GET",
+        method: str = "GET",
     ) -> TokenVerification:
         """Verify a signed download token.
 
@@ -335,33 +336,32 @@ class HmacDownloadUrlSigner(DownloadSigner):
         # 10. Everything passed.
         return TokenVerification(valid=True)
 
-
     # === HELPERS ===
     def _validate_storage_key(self, storage_key: str) -> str:
         """Validate and normalize a storage key.
 
-            A storage key is a logical identifier relative to the configured storage
-            root. It is **not** an absolute filesystem path.
+        A storage key is a logical identifier relative to the configured storage
+        root. It is **not** an absolute filesystem path.
 
-            Examples
-            --------
-            Valid:
-              software/123/v1/setup.exe
-              artifacts/abc/file.zip
+        Examples
+        --------
+        Valid:
+          software/123/v1/setup.exe
+          artifacts/abc/file.zip
 
-            Invalid:
-              ../secret.txt
-              /etc/passwd
-              C:\\\\Windows\\\\System32
-              ""
-              "   "
+        Invalid:
+          ../secret.txt
+          /etc/passwd
+          C:\\\\Windows\\\\System32
+          ""
+          "   "
 
-            Returns:
-            Canonical POSIX storage key.
+        Returns:
+        Canonical POSIX storage key.
 
-            Raises:
-            ValueError:
-               If the storage key is malformed or unsafe.
+        Raises:
+        ValueError:
+           If the storage key is malformed or unsafe.
         """
         return _validate_storage_key(storage_key)
 
@@ -371,8 +371,9 @@ class HmacDownloadUrlSigner(DownloadSigner):
         expiry = datetime.now(UTC) + timedelta(seconds=expires_in_seconds)
         return datetime.fromtimestamp(int(expiry.timestamp()), tz=UTC)
 
-
-    def _build_payload(self, *, method: str, storage_key: str, expires_at: int) -> bytes:
+    def _build_payload(
+        self, *, method: str, storage_key: str, expires_at: int
+    ) -> bytes:
         """Build the canonical payload used for signing.
 
         ``expires_at`` is a Unix timestamp on both the signing and the verifying
@@ -388,13 +389,11 @@ class HmacDownloadUrlSigner(DownloadSigner):
         )
         return payload.encode("utf-8")
 
-
-    def _sign_payload(self, payload: bytes)->str:
+    def _sign_payload(self, payload: bytes) -> str:
         """Generate an HMAC SHA-256 signed payload."""
         return hmac.new(
-            self._settings.signing_secret.encode("utf-8"),
-            payload,
-            hashlib.sha256).hexdigest()
+            self._settings.signing_secret.encode("utf-8"), payload, hashlib.sha256
+        ).hexdigest()
 
     def _build_url(self, *, storage_key: str, expires_at: int, token: str) -> str:
         """Construct the full signed URL for the artifact-serving route.
@@ -414,11 +413,12 @@ class HmacDownloadUrlSigner(DownloadSigner):
         if not base:
             raise ValueError("backend_url must be a non-empty absolute base URL.")
 
-        path = _join_url_path(self._settings.download_path, _quote_storage_key_path(storage_key))
+        path = _join_url_path(
+            self._settings.download_path, _quote_storage_key_path(storage_key)
+        )
         return f"{base}{path}?expires={int(expires_at)}&token={token}"
 
-
-    def _constant_time_compare(self, expected: str, provided: str)->bool:
+    def _constant_time_compare(self, expected: str, provided: str) -> bool:
         """Constant-time comparison to prevent timing attacks."""
         return hmac.compare_digest(expected, provided)
 
@@ -492,9 +492,7 @@ class LocalStorage(Storage):
         except StorageSecurityError:
             raise
         except OSError as exc:
-            raise StorageUnavailableError(
-                "Storage root is inaccessible."
-            ) from exc
+            raise StorageUnavailableError("Storage root is inaccessible.") from exc
 
         self._ensure_parent_directory(destination.parent)
 
@@ -505,9 +503,7 @@ class LocalStorage(Storage):
         except StorageWriteError:
             raise
         except OSError as exc:
-            raise StorageWriteError(
-                f"Failed to store artifact: {exc}"
-            ) from exc
+            raise StorageWriteError(f"Failed to store artifact: {exc}") from exc
 
         size = destination.stat().st_size
         logger.info(
@@ -548,25 +544,19 @@ class LocalStorage(Storage):
         except StorageSecurityError:
             raise
         except OSError as exc:
-            raise StorageUnavailableError(
-                "Storage root is inaccessible."
-            ) from exc
+            raise StorageUnavailableError("Storage root is inaccessible.") from exc
 
         # ``exists()`` is true for a directory, and opening one raises
         # ``IsADirectoryError`` -- which the handler below turns into a read
         # failure and therefore a 500. A directory is not an artifact, so it is
         # "not found" like any other thing that is not a file here.
         if not path.is_file():
-            raise StorageFileNotFoundError(
-                f"Storage key does not name a file: {key!r}"
-            )
+            raise StorageFileNotFoundError(f"Storage key does not name a file: {key!r}")
 
         try:
             return path.open("rb")
         except OSError as exc:
-            raise StorageReadError(
-                f"Failed to open artifact: {exc}"
-            ) from exc
+            raise StorageReadError(f"Failed to open artifact: {exc}") from exc
 
     def delete(self, *, storage_key: str) -> None:
         """Delete an artifact if it exists.
@@ -594,17 +584,13 @@ class LocalStorage(Storage):
         except StorageSecurityError:
             raise
         except OSError as exc:
-            raise StorageUnavailableError(
-                "Storage root is inaccessible."
-            ) from exc
+            raise StorageUnavailableError("Storage root is inaccessible.") from exc
 
         if path.exists():
             try:
                 path.unlink()
             except OSError as exc:
-                raise StorageWriteError(
-                    f"Failed to delete artifact: {exc}"
-                ) from exc
+                raise StorageWriteError(f"Failed to delete artifact: {exc}") from exc
             logger.info("Deleted artifact key=%s", key)
 
     def exists(self, *, storage_key: str) -> bool:
@@ -634,12 +620,11 @@ class LocalStorage(Storage):
         except StorageSecurityError:
             raise
         except OSError as exc:
-            raise StorageUnavailableError(
-                "Storage root is inaccessible."
-            ) from exc
+            raise StorageUnavailableError("Storage root is inaccessible.") from exc
 
         return path.exists()
 
+    # Helpers
     def _resolve_path(self, storage_key: str) -> Path:
         """Convert a validated storage key into an absolute filesystem path.
 
@@ -661,9 +646,7 @@ class LocalStorage(Storage):
         target = (root / storage_key).resolve()
 
         if not target.is_relative_to(root):
-            raise StorageSecurityError(
-                "Path traversal detected outside storage root."
-            )
+            raise StorageSecurityError("Path traversal detected outside storage root.")
 
         return target
 
@@ -681,9 +664,7 @@ class LocalStorage(Storage):
                 If the source file cannot be read.
         """
         if not source.exists():
-            raise StorageFileNotFoundError(
-                f"Source file does not exist: {source}"
-            )
+            raise StorageFileNotFoundError(f"Source file does not exist: {source}")
 
         if not source.is_file():
             raise StorageFileNotFoundError(
@@ -691,9 +672,7 @@ class LocalStorage(Storage):
             )
 
         if not os.access(source, os.R_OK):
-            raise StorageReadError(
-                f"Source file is not readable: {source}"
-            )
+            raise StorageReadError(f"Source file is not readable: {source}")
 
     def _ensure_parent_directory(self, parent: Path) -> None:
         """Create parent directories for a destination file path.

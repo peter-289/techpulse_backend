@@ -216,11 +216,9 @@ class SoftwareService:
             SoftwareDomainError: If no artifacts were supplied or storage is unset.
             InvalidCurrencyError: If ``currency`` is not a supported ISO 4217 code.
         """
-        uploads = self._validate_uploads()
-        uploads = tuple(artifacts)
+        uploads = self._validate_uploads(artifacts)
+        semver = SemVer.parse(version_number)
 
-        if not uploads:
-            raise SoftwareDomainError("At least one artifact is required.")
         if self._storage is None:
             raise SoftwareDomainError("Storage is not configured.")
 
@@ -239,7 +237,7 @@ class SoftwareService:
         version = Version(
             id=uuid4(),
             software_id=software.id,
-            number=SemVer.parse(version_number),
+            number=semver,
             release_notes=release_notes.strip() or "Initial upload",
             status=VersionStatus.DRAFT,
             lock_version=0,
@@ -293,33 +291,33 @@ class SoftwareService:
         version: Version,
         artifacts: Sequence[ArtifactUpload],
     ) -> tuple[Software, Version]:
-        saved_storage_keys: list[str] = []
+        """Store the files, attach them to the aggregate, and commit.
+
+        Cleanup is tied to ``committed``, not to the exception type, so it also
+        runs when the request is cancelled (``CancelledError`` is not an
+        ``Exception``). It is shielded so a second cancellation cannot interrupt
+        it half way.
+        """
+        stored_keys: list[str] = []
+        committed = False
         try:
             for uploaded in artifacts:
                 artifact = await self._process_artifact(
-                    version=version, software=software, uploaded=uploaded
+                    version=version,
+                    software=software,
+                    uploaded=uploaded,
+                    stored_keys=stored_keys,
                 )
                 software.add_artifact_to_version(version=version, artifact=artifact)
-                saved_storage_keys.append(artifact.storage_key)
 
             software.add_version(version)
-            if version.artifacts and all(
-                artifact.status == ArtifactStatus.ACTIVE
-                for artifact in version.artifacts
-            ):
-                software.publish_version(version.id)
 
             async with self._uow:
                 await self._uow.software_repo.save(software)
-
-        except Exception:
-            for storage_key in saved_storage_keys:
-                try:
-                    self._storage.delete(storage_key=storage_key)
-                except Exception:
-                    logger.exception(
-                        "Failed to clean up stored artifact %s", storage_key
-                    )
+            committed = True
+        except BaseException:
+            if not committed:
+                await asyncio.shield(self._clean_storage(stored_keys))
             raise
 
         # Dispatch only after the transaction has committed. The aggregate
@@ -521,42 +519,6 @@ class SoftwareService:
                 software_id=software_id, user_id=user_id
             )
 
-    async def _process_artifact(
-        self,
-        *,
-        version: Version,
-        software: Software,
-        uploaded: ArtifactUpload,
-    ) -> Artifact:
-        filename = self._sanitize_filename(uploaded.filename)
-        if uploaded.size_bytes <= 0:
-            raise SoftwareDomainError("Uploaded file is empty.")
-        if len(filename) > 255:
-            raise SoftwareDomainError("Filename is too long.")
-
-        content_type = uploaded.content_type or "application/octet-stream"
-        self._validate_artifact_upload(
-            uploaded=uploaded, filename=filename, content_type=content_type
-        )
-        storage_key = (
-            f"software/{software.id}/versions/{version.id}/{uuid4()}/{filename}"
-        )
-        self._storage.save(storage_key=storage_key, source_path=uploaded.temp_path)
-
-        artifact = Artifact(
-            id=uuid4(),
-            version_id=version.id,
-            storage_key=storage_key,
-            sha256=uploaded.sha256,
-            size_bytes=uploaded.size_bytes,
-            mime_type=content_type,
-            filename=filename,
-            status=ArtifactStatus.SCAN_PENDING,
-            created_at=version.created_at,
-            updated_at=version.updated_at,
-        )
-        return artifact
-
     async def _dispatch_events(self, software: Software) -> None:
         """Hand the aggregate's pending events to the outbound publisher.
 
@@ -572,6 +534,42 @@ class SoftwareService:
             await self._event_publisher.publish(events)
         except Exception:
             logger.exception("Failed to dispatch %d domain event(s)", len(events))
+
+    # Process artifact
+    async def _process_artifact(
+        self,
+        *,
+        version: Version,
+        software: Software,
+        uploaded: ArtifactUpload,
+        stored_keys: list[str],
+    ) -> Artifact:
+        filename = self._sanitize_filename(uploaded.filename)
+        content_type = uploaded.content_type or DEFAULT_CONTENT_TYPE
+        self._validate_content_type(content_type)
+
+        artifact_id = uuid4()
+
+        storage_key = f"software/{software.id}/versions/{version.id}/{artifact_id}"
+
+        stored_keys.append(storage_key)
+        await asyncio.to_thread(
+            self._storage.save, storage_key=storage_key, source_path=uploaded.temp_path
+        )
+
+        artifact = Artifact(
+            id=artifact_id,
+            version_id=version.id,
+            storage_key=storage_key,
+            sha256=uploaded.sha256,
+            size_bytes=uploaded.size_bytes,
+            mime_type=content_type,
+            filename=filename,
+            status=ArtifactStatus.SCAN_PENDING,
+            created_at=version.created_at,
+            updated_at=version.updated_at,
+        )
+        return artifact
 
     #### Cleanup
     async def _clean_storage(self, storage_keys: Sequence[str]) -> None:
