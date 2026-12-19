@@ -26,6 +26,7 @@
 venv/
 env/
 ENV/
+scanner/
 
 # Version control: ~5.6MB of history, including anything ever committed.
 .git/

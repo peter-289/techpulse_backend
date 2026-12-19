@@ -7,9 +7,6 @@ from fastapi import FastAPI
 from app.core.app_cycle_manger import LifecycleManager
 from app.core.config import settings
 from app.infrastructure.database.db_setup import SessionLocal
-from app.infrastructure.email.email_service.verification_recovery import (
-    run_verification_recovery_loop,
-)
 from app.infrastructure.email.queue_service import EmailQueueService
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
 from app.infrastructure.redis.client import redis_manager
@@ -50,16 +47,6 @@ async def app_lifespan(app: FastAPI):
         app.state.arq_pool = await create_pool(REDIS_SETTINGS)
         app.state.email_queue = EmailQueueService(app.state.arq_pool)
         logger.info("[Lifespan] ARQ producer pool connected")
-
-        if settings.EMAIL_RECOVERY_ENABLED:
-            logger.info("[lifespan] Starting email recovery...")
-            app.state.email_recovery_task = lifecycle.create_task(
-                run_verification_recovery_loop(
-                    lifecycle.shutdown_event,
-                    lifecycle.db_ready,
-                ),
-                name="email_recovery_loop",
-            )
 
         lifecycle.set_state(AppState.SERVICES_READY)
         lifecycle.set_state(AppState.RUNNING)

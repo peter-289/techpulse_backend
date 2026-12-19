@@ -3,144 +3,243 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Verify Account | Tech Pulse</title>
+    <meta name="color-scheme" content="light" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Verify your email | Techpulse</title>
     <style>
       :root {
-        --ink: #0f172a;
-        --muted: #475569;
-        --line: #e2e8f0;
+        --bg: #f8fafc;
         --surface: #ffffff;
-        --bg-a: #f8fbff;
-        --bg-b: #eaf2ff;
-        --brand-a: #0f3ea8;
-        --brand-b: #1d74d8;
-        --ok-a: #047857;
-        --ok-b: #10b981;
-        --danger: #b42318;
+        --surface-muted: #f1f5f9;
+        --border: #e2e8f0;
+        --border-strong: #cbd5e1;
+        --text: #0f172a;
+        --text-secondary: #475569;
+        --text-muted: #64748b;
+        --primary: #4f46e5;
+        --primary-hover: #4338ca;
+        --focus-ring: rgba(79, 70, 229, 0.4);
+        --success: #15803d;
+        --success-bg: #dcfce7;
+        --danger: #b91c1c;
+        --danger-bg: #fee2e2;
+        --radius-control: 4px;
+        --radius-panel: 6px;
+        --font: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       }
 
-      * {
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
       }
 
       body {
         margin: 0;
-        min-height: 100vh;
-        font-family: "Segoe UI", "Trebuchet MS", Arial, sans-serif;
-        color: var(--ink);
-        background:
-          radial-gradient(circle at 8% 12%, #ffffff 0%, transparent 44%),
-          radial-gradient(circle at 84% 8%, #dbeafe 0%, transparent 35%),
-          linear-gradient(155deg, var(--bg-a) 0%, var(--bg-b) 100%);
-        display: grid;
-        place-items: center;
-        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font);
+        font-size: 14px;
+        line-height: 20px;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Faint grid, same treatment as the sign-in and registration pages */
+      .page {
+        position: relative;
+        min-height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+      }
+
+      .page::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+          linear-gradient(to right, var(--border) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+        background-size: 32px 32px;
+        -webkit-mask-image: radial-gradient(ellipse at center, #000 20%, transparent 75%);
+        mask-image: radial-gradient(ellipse at center, #000 20%, transparent 75%);
       }
 
       .card {
-        width: min(100%, 540px);
+        position: relative;
+        width: 100%;
+        max-width: 440px;
         background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: 20px;
-        padding: 30px;
-        box-shadow: 0 16px 40px rgba(15, 23, 42, 0.12);
-        animation: rise 420ms ease-out;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-panel);
+        padding: 32px;
       }
 
-      .topline {
-        display: inline-block;
-        font-weight: 700;
-        letter-spacing: 0.6px;
-        font-size: 0.72rem;
-        text-transform: uppercase;
-        color: #0b4ccf;
-        background: #e6f0ff;
-        padding: 7px 10px;
-        border-radius: 999px;
+      .brand {
+        font-size: 16px;
+        line-height: 24px;
+        font-weight: 600;
+        letter-spacing: -0.2px;
+        margin-bottom: 24px;
       }
 
       h1 {
-        margin: 14px 0 8px;
-        font-size: clamp(1.45rem, 2.4vw, 1.9rem);
-      }
-
-      p {
-        margin: 0;
-        color: var(--muted);
-        line-height: 1.65;
-      }
-
-      .token-error {
-        margin-top: 18px;
-        border-radius: 12px;
-        border: 1px solid #fecaca;
-        background: #fff1f2;
-        color: #9f1239;
-        padding: 13px 14px;
-      }
-
-      .cta {
-        margin-top: 22px;
-        width: 100%;
-        border: none;
-        border-radius: 12px;
-        padding: 14px 18px;
-        color: #fff;
-        font-weight: 700;
-        font-size: 1rem;
-        cursor: pointer;
-        background: linear-gradient(135deg, var(--brand-a) 0%, var(--brand-b) 100%);
-        box-shadow: 0 8px 22px rgba(30, 82, 180, 0.32);
-        transition: transform 160ms ease, filter 160ms ease;
-      }
-
-      .cta:hover {
-        transform: translateY(-1px);
-        filter: brightness(1.04);
-      }
-
-      .cta:disabled {
-        cursor: not-allowed;
-        transform: none;
-        filter: grayscale(0.2) brightness(0.85);
-      }
-
-      .status {
-        margin-top: 14px;
-        min-height: 24px;
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 32px;
         font-weight: 600;
+        letter-spacing: -0.2px;
       }
 
-      .status.error {
+      h1:focus {
+        outline: none;
+      }
+
+      .lead {
+        margin: 0;
+        color: var(--text-secondary);
+      }
+
+      /* Inline alert (shared pattern with the app's banners) */
+      .alert {
+        display: flex;
+        gap: 12px;
+        margin-top: 24px;
+        padding: 12px 16px;
+        border: 1px solid transparent;
+        border-radius: var(--radius-control);
+      }
+
+      .alert[hidden] {
+        display: none;
+      }
+
+      .alert svg {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        margin-top: 2px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .alert[data-variant="success"] {
+        background: var(--success-bg);
+        border-color: var(--success);
+        color: var(--success);
+      }
+
+      .alert[data-variant="danger"] {
+        background: var(--danger-bg);
+        border-color: var(--danger);
         color: var(--danger);
       }
 
-      .success {
+      .alert-title {
+        margin: 0;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .alert-body {
+        margin: 2px 0 0;
+        color: var(--text-secondary);
+      }
+
+      .actions {
+        display: grid;
+        gap: 12px;
+        margin-top: 24px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--primary);
+        border-radius: var(--radius-control);
+        background: var(--primary);
+        color: #ffffff;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background-color 150ms, border-color 150ms;
+      }
+
+      .btn:hover {
+        background: var(--primary-hover);
+        border-color: var(--primary-hover);
+      }
+
+      .btn:focus-visible,
+      .link:focus-visible {
+        outline: 2px solid var(--focus-ring);
+        outline-offset: 2px;
+      }
+
+      .btn[hidden] {
         display: none;
-        margin-top: 18px;
-        border: 1px solid #bbf7d0;
-        border-radius: 14px;
-        background: #ecfdf3;
-        padding: 16px;
-        animation: pop 280ms ease-out;
       }
 
-      .success strong {
-        display: block;
-        color: #065f46;
-        margin-bottom: 4px;
+      .btn[disabled] {
+        cursor: not-allowed;
+        opacity: 0.6;
       }
 
-      .loader {
+      .btn-secondary {
+        background: var(--surface);
+        border-color: var(--border-strong);
+        color: var(--text);
+      }
+
+      .btn-secondary:hover {
+        background: var(--surface-muted);
+        border-color: var(--border-strong);
+      }
+
+      .spinner {
         width: 16px;
         height: 16px;
-        border: 2px solid rgba(255, 255, 255, 0.45);
+        border: 2px solid rgba(255, 255, 255, 0.4);
         border-top-color: #ffffff;
         border-radius: 50%;
-        display: inline-block;
-        vertical-align: middle;
-        margin-right: 8px;
-        animation: spin 850ms linear infinite;
+        animation: spin 800ms linear infinite;
+      }
+
+      .spinner[hidden] {
+        display: none;
+      }
+
+      .note {
+        margin: 16px 0 0;
+        color: var(--text-muted);
+        font-size: 12px;
+        line-height: 16px;
+      }
+
+      .note[hidden] {
+        display: none;
+      }
+
+      .link {
+        color: var(--primary);
       }
 
       @keyframes spin {
@@ -149,122 +248,210 @@
         }
       }
 
-      @keyframes rise {
-        from {
-          opacity: 0;
-          transform: translateY(16px);
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation: none;
         }
-        to {
-          opacity: 1;
-          transform: translateY(0);
+        .btn {
+          transition: none;
         }
       }
 
-      @keyframes pop {
-        from {
-          opacity: 0;
-          transform: scale(0.98);
-        }
-        to {
-          opacity: 1;
-          transform: scale(1);
+      @media (max-width: 480px) {
+        .card {
+          padding: 24px;
         }
       }
     </style>
   </head>
   <body>
-    <main class="card">
-      <span class="topline">Tech Pulse Security</span>
-      <h1>Verify your account</h1>
-      <p>
-        Confirm your email to activate your account. Click the button below to
-        complete verification.
-      </p>
+    <div class="page">
+      <main class="card">
+        <div class="brand">Techpulse</div>
 
-      <div id="tokenError" class="token-error" style="display: none;">
-        Invalid or missing verification link. Please request a new verification
-        email.
-      </div>
+        <h1 id="title" tabindex="-1">Verify your email address</h1>
+        <p id="lead" class="lead">
+          Confirm your email address to activate your account. You can sign in
+          once it is verified.
+        </p>
 
-      <button id="verifyButton" class="cta" type="button">Verify account</button>
-      <div id="statusMessage" class="status" aria-live="polite"></div>
+        <div id="alert" class="alert" hidden>
+          <svg id="icon-success" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+          <svg id="icon-danger" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <div>
+            <p id="alertTitle" class="alert-title"></p>
+            <p id="alertBody" class="alert-body"></p>
+          </div>
+        </div>
 
-      <section id="successBox" class="success" aria-live="polite">
-        <strong>Account verified successfully</strong>
-        <p id="successText">Redirecting you to login...</p>
-      </section>
-    </main>
+        <div class="actions">
+          <button id="verifyButton" class="btn" type="button">
+            <span id="spinner" class="spinner" aria-hidden="true" hidden></span>
+            <span id="verifyLabel">Verify email address</span>
+          </button>
+          <a id="signinLink" class="btn btn-secondary" hidden>Sign in</a>
+        </div>
+
+        <p id="countdown" class="note" hidden></p>
+      </main>
+    </div>
 
     <script>
       (function () {
-        const button = document.getElementById("verifyButton");
-        const statusMessage = document.getElementById("statusMessage");
-        const successBox = document.getElementById("successBox");
-        const successText = document.getElementById("successText");
-        const tokenError = document.getElementById("tokenError");
-        const loginUrl = __LOGIN_URL_JSON__;
-        const params = new URLSearchParams(window.location.search);
-        const token = params.get("token");
+        "use strict";
 
-        if (!token) {
-          button.disabled = true;
-          tokenError.style.display = "block";
-          return;
-        }
+        var loginUrl = __LOGIN_URL_JSON__;
+        var VERIFY_ENDPOINT = "/api/v1/auth/verify";
+        var REDIRECT_SECONDS = 5;
+        var TIMEOUT_MS = 15000;
 
-        const setLoading = (isLoading) => {
-          button.disabled = isLoading;
-          button.innerHTML = isLoading
-            ? '<span class="loader" aria-hidden="true"></span>Verifying...'
-            : "Verify account";
+        var els = {
+          title: document.getElementById("title"),
+          lead: document.getElementById("lead"),
+          alert: document.getElementById("alert"),
+          iconSuccess: document.getElementById("icon-success"),
+          iconDanger: document.getElementById("icon-danger"),
+          alertTitle: document.getElementById("alertTitle"),
+          alertBody: document.getElementById("alertBody"),
+          button: document.getElementById("verifyButton"),
+          label: document.getElementById("verifyLabel"),
+          spinner: document.getElementById("spinner"),
+          signin: document.getElementById("signinLink"),
+          countdown: document.getElementById("countdown")
         };
 
-        button.addEventListener("click", async function () {
-          setLoading(true);
-          statusMessage.classList.remove("error");
-          statusMessage.textContent = "";
+        els.signin.setAttribute("href", loginUrl);
+
+        // Read the token once, then remove it from the address bar so it does
+        // not stay in history or get copied along with the page URL.
+        var params = new URLSearchParams(window.location.search);
+        var rawToken = params.get("token");
+        var token =
+          rawToken && rawToken.length <= 2048 && /^[\x21-\x7E]+$/.test(rawToken)
+            ? rawToken
+            : null;
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+
+        var busy = false;
+
+        function showAlert(variant, title, body) {
+          els.alert.hidden = false;
+          els.alert.setAttribute("data-variant", variant);
+          els.alert.setAttribute("role", variant === "danger" ? "alert" : "status");
+          els.iconSuccess.hidden = variant !== "success";
+          els.iconDanger.hidden = variant !== "danger";
+          els.alertTitle.textContent = title;
+          els.alertBody.textContent = body;
+        }
+
+        function setBusy(isBusy) {
+          busy = isBusy;
+          els.button.disabled = isBusy;
+          els.button.setAttribute("aria-busy", isBusy ? "true" : "false");
+          els.spinner.hidden = !isBusy;
+          els.label.textContent = isBusy ? "Verifying" : "Verify email address";
+        }
+
+        function showInvalidLink() {
+          els.title.textContent = "Couldn't verify your email";
+          els.lead.hidden = true;
+          showAlert(
+            "danger",
+            "This link is invalid, has expired, or was already used.",
+            "Request a new verification email from the sign-in page."
+          );
+          els.button.hidden = true;
+          els.signin.hidden = false;
+          els.title.focus();
+        }
+
+        function showRetryable(title, body) {
+          showAlert("danger", title, body);
+          setBusy(false);
+          els.label.textContent = "Try again";
+        }
+
+        function showSuccess() {
+          els.title.textContent = "Email verified";
+          els.lead.hidden = true;
+          showAlert("success", "Your account is active.", "You can now sign in.");
+          els.button.hidden = true;
+          els.signin.hidden = false;
+          els.signin.textContent = "Sign in";
+          els.title.focus();
+
+          var seconds = REDIRECT_SECONDS;
+          els.countdown.hidden = false;
+          els.countdown.textContent = "Redirecting to sign in in " + seconds + " seconds.";
+          var timer = window.setInterval(function () {
+            seconds -= 1;
+            if (seconds <= 0) {
+              window.clearInterval(timer);
+              window.location.replace(loginUrl);
+              return;
+            }
+            els.countdown.textContent =
+              "Redirecting to sign in in " + seconds + (seconds === 1 ? " second." : " seconds.");
+          }, 1000);
+        }
+
+        async function verify() {
+          if (busy || !token) {
+            return;
+          }
+          setBusy(true);
+          els.alert.hidden = true;
+
+          var controller = new AbortController();
+          var timeout = window.setTimeout(function () {
+            controller.abort();
+          }, TIMEOUT_MS);
 
           try {
-            const res = await fetch(
-              `/api/v1/auth/verify?token=${encodeURIComponent(token)}`,
+            var res = await fetch(
+              VERIFY_ENDPOINT + "?token=" + encodeURIComponent(token),
               {
                 method: "GET",
                 headers: { Accept: "application/json" },
+                credentials: "same-origin",
+                signal: controller.signal
               }
             );
 
-            if (!res.ok) {
-              let detail = "Verification failed. Please request a new email.";
-              try {
-                const payload = await res.json();
-                if (payload && payload.detail) {
-                  detail = payload.detail;
-                }
-              } catch (_) {}
-              throw new Error(detail);
+            if (res.ok) {
+              showSuccess();
+            } else if (res.status === 429) {
+              showRetryable("Too many attempts.", "Wait a few minutes, then try again.");
+            } else if (res.status >= 400 && res.status < 500) {
+              showInvalidLink();
+            } else {
+              showRetryable("Something went wrong.", "Try again in a moment.");
             }
-
-            successBox.style.display = "block";
-            button.style.display = "none";
-            statusMessage.textContent = "";
-
-            let seconds = 5;
-            successText.textContent = `Redirecting you to login in ${seconds} seconds...`;
-            const interval = setInterval(function () {
-              seconds -= 1;
-              successText.textContent = `Redirecting you to login in ${seconds} seconds...`;
-              if (seconds <= 0) {
-                clearInterval(interval);
-                window.location.href = loginUrl;
-              }
-            }, 1000);
-          } catch (error) {
-            statusMessage.textContent =
-              error.message || "Verification failed. Please try again.";
-            statusMessage.classList.add("error");
-            setLoading(false);
+          } catch (err) {
+            showRetryable(
+              "Couldn't reach Techpulse.",
+              "Check your connection and try again."
+            );
+          } finally {
+            window.clearTimeout(timeout);
           }
-        });
+        }
+
+        if (!token) {
+          showInvalidLink();
+          return;
+        }
+
+        els.button.addEventListener("click", verify);
       })();
     </script>
   </body>

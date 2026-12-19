@@ -143,6 +143,32 @@ services:
       retries: 5
     logging: *default-logging
 
+  # Email background worker
+  email-worker:
+    <<: *backend-image
+    container_name: techpulser-email-worker
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+
+    entrypoint: ["arq", "app.workers.email_worker.WorkerSettings"]
+
+    depends_on:
+      redis:
+        condition: service_healthy
+
+    healthcheck:
+      disable: true
+
+    stop_grace_period: 30s
+    logging: *default-logging
+
+
   # ---------------------------------------------------------------------
   # Local development only. Behind the `dev` profile, so `docker compose up`
   # does not start them. Mail will move to a third-party provider; this is a

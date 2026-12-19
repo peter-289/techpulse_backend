@@ -2,9 +2,16 @@ import json
 import logging
 from pathlib import Path
 
+from app.core.config import settings
+from app.infrastructure.database.unit_of_work import UnitOfWork
+from app.infrastructure.email.queue_service import EmailQueueService
+from app.modules.authentication.application.auth_service import AuthService
+from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.security.dependencies import get_abuse_protection
+from app.modules.shared.dependencies import get_db, get_email_queue
+from app.modules.user.schema.user_schema import ProfileResponse
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     Form,
     HTTPException,
@@ -16,13 +23,9 @@ from fastapi.responses import HTMLResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
-from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.modules.authentication.auth_service import AuthService
-from app.modules.security.abuse_protection import AbuseProtection
-from app.modules.security.dependencies import get_abuse_protection
-from app.modules.shared.dependencies import get_db
-from app.modules.user.schema.user_schema import ProfileResponse
+from ...authentication.schemas.password_reset_request_schema import (
+    PasswordResetRequestSchema,
+)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
@@ -30,13 +33,13 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 logger = logging.getLogger(__name__)
 
 
-# Get auth service
-def get_service(
-    session: AsyncSession = Depends(get_db),
-    abuse: AbuseProtection = Depends(get_abuse_protection),
+def get_auth_service(
+    db: AsyncSession = Depends(get_db),
+    abuse_protection: AbuseProtection = Depends(get_abuse_protection),
+    queue: EmailQueueService = Depends(get_email_queue),
 ) -> AuthService:
-    uow = UnitOfWork(session=session)
-    return AuthService(uow=uow, abuse_protection=abuse)
+    uow = UnitOfWork(session=db)
+    return AuthService(uow=uow, abuse_protection=abuse_protection, email_queue=queue)
 
 
 def _set_auth_cookies(
@@ -86,7 +89,7 @@ async def login(
     request: Request,
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
-    service: AuthService = Depends(get_service),
+    service: AuthService = Depends(get_auth_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
     username = (form_data.username or "").strip()
@@ -135,7 +138,7 @@ async def login(
 async def refresh_session(
     request: Request,
     response: Response,
-    service: AuthService = Depends(get_service),
+    service: AuthService = Depends(get_auth_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
 
@@ -187,7 +190,7 @@ async def refresh_session(
 async def logout(
     request: Request,
     response: Response,
-    service: AuthService = Depends(get_service),
+    service: AuthService = Depends(get_auth_service),
 ):
     refresh_token = (
         request.cookies.get(settings.REFRESH_COOKIE_NAME) if request else None
@@ -201,7 +204,7 @@ async def logout(
 @router.get("/verify", status_code=200)
 async def verify_email(
     token: str,
-    service: AuthService = Depends(get_service),
+    service: AuthService = Depends(get_auth_service),
 ):
     await service.verify_user_account(token=token)
     return {"message": "Account verified"}
@@ -211,10 +214,9 @@ async def verify_email(
 @router.get("/verify-page", response_class=HTMLResponse, status_code=200)
 def verify_page():
     template_path = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[3]
         / "infrastructure"
         / "email"
-        / "email_service"
         / "templates"
         / "verification_page.html"
     )
@@ -233,15 +235,11 @@ def verify_page():
 # Password reset routes
 @router.post("/password-reset/requests", status_code=200)
 async def request_password_reset(
-    request: Request,
-    background_tasks: BackgroundTasks,
     email: str = Form(...),
-    service: AuthService = Depends(get_service),
-    abuse: AbuseProtection = Depends(get_abuse_protection),
+    service: AuthService = Depends(get_auth_service),
+    # abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
-    detail = await service.request_password_reset(
-        email=email, background_tasks=background_tasks
-    )
+    detail = await service.request_password_reset(email=email)
     return {"detail": detail}
 
 
@@ -249,42 +247,54 @@ async def request_password_reset(
 @router.post("/password-reset/confirm", status_code=200)
 async def confirm_password_reset(
     request: Request,
-    token: str = Form(...),
-    new_password: str = Form(...),
-    confirm_password: str = Form(...),
-    service: AuthService = Depends(get_service),
+    payload: PasswordResetRequestSchema,
+    service: AuthService = Depends(get_auth_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
 
     user = await service.reset_password(
-        token=token,
-        new_password=new_password,
-        confirm_password=confirm_password,
+        token=payload.token,
+        new_password=payload.new_password,
+        confirm_password=payload.confirm_password,
     )
 
     return {"detail": "Password reset successful"}
 
 
 # Password reset page
-@router.get("/password-reset/page", response_class=HTMLResponse, status_code=200)
+@router.get(
+    "/password-reset/page",
+    response_class=HTMLResponse,
+    status_code=200,
+)
 def password_reset_page(token: str):
     template_path = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[3]
         / "infrastructure"
         / "email"
-        / "email_service"
         / "templates"
         / "password_reset_page.html"
     )
+
     html = template_path.read_text(encoding="utf-8")
+
     frontend_origins = [
         origin.strip() for origin in settings.FRONTEND_URL.split(",") if origin.strip()
     ]
+
     login_base_url = (
         frontend_origins[0] if frontend_origins else "http://localhost:3000"
     ).rstrip("/")
+
     login_url = f"{login_base_url}/?page=login"
-    html = html.replace("__TOKEN_JSON__", json.dumps(token)).replace(
-        "__LOGIN_URL_JSON__", json.dumps(login_url)
+
+    # Set this to the actual forgot-password route in your frontend.
+    forgot_url = f"{login_base_url}/forgot-password"
+
+    html = (
+        html.replace("__TOKEN_JSON__", json.dumps(token))
+        .replace("__LOGIN_URL_JSON__", json.dumps(login_url))
+        .replace("__FORGOT_URL_JSON__", json.dumps(forgot_url))
     )
+
     return HTMLResponse(content=html)

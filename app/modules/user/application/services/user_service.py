@@ -19,11 +19,14 @@ from uuid import UUID, uuid4
 
 from app.modules.security.abuse_protection import AbuseProtection
 from app.modules.security.password_manager import hash_password
+from app.modules.shared.enums import GenderEnum, RoleEnum, UserStatus
 from app.modules.user.application.services.rules import validate_password_strength
 from app.modules.user.domain.entities.user import User
-from app.modules.user.domain.exceptions import InvalidAdminUserChangeError, UserNotFoundError
+from app.modules.user.domain.exceptions import (
+    InvalidAdminUserChangeError,
+    UserNotFoundError,
+)
 from app.modules.user.domain.ports.unit_of_work import UserUnitOfWork
-from app.modules.shared.enums import GenderEnum, RoleEnum, UserStatus
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +95,25 @@ class UserService:
         async with self.uow:
             return await self.uow.user_repo.add_user(user)
 
-    async def list_users(self, limit: int = 100, before_id: str | None = None, search: str | None = None, role: RoleEnum | None = None, status: UserStatus | None = None) -> list[User]:
+    async def list_users(
+        self,
+        limit: int = 100,
+        before_id: str | None = None,
+        search: str | None = None,
+        role: RoleEnum | None = None,
+        status: UserStatus | None = None,
+    ) -> list[User]:
         async with self.uow.read_only():
-            users = await self.uow.user_repo.list_users(limit=limit, before_id=before_id, search=search, role=role, status=status)
-            logger.debug("Fetched users page", extra={"limit": limit, "before_id": before_id})
+            users = await self.uow.user_repo.list_users(
+                limit=limit,
+                before_id=before_id,
+                search=search,
+                role=role,
+                status=status,
+            )
+            logger.debug(
+                "Fetched users page", extra={"limit": limit, "before_id": before_id}
+            )
             return users
 
     async def get_user_by_id(self, user_id: UUID) -> User:
@@ -119,10 +137,18 @@ class UserService:
             if user is None:
                 raise UserNotFoundError("User not found.")
             if status is UserStatus.SUSPENDED and user_id == actor_user_id:
-                raise InvalidAdminUserChangeError("Administrators cannot suspend their own account.")
-            if role is not None and role is not user.role and user.role is RoleEnum.ADMIN:
+                raise InvalidAdminUserChangeError(
+                    "Administrators cannot suspend their own account."
+                )
+            if (
+                role is not None
+                and role is not user.role
+                and user.role is RoleEnum.ADMIN
+            ):
                 if await self.uow.user_repo.count_admins() <= 1:
-                    raise InvalidAdminUserChangeError("The last administrator cannot be demoted.")
+                    raise InvalidAdminUserChangeError(
+                        "The last administrator cannot be demoted."
+                    )
 
             if status is UserStatus.SUSPENDED:
                 user.suspend()

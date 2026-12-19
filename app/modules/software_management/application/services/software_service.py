@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-from pathlib import Path
-from typing import Sequence
+import unicodedata
+from collections.abc import Sequence
 from uuid import UUID, uuid4
 
 from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
@@ -39,6 +40,16 @@ from app.modules.software_management.domain.value_objects import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# TODO: Move to settings
+# The upload service
+MAX_ARTIFACTS_PER_VERSION = 20
+MAX_ARTIFACT_BYTES = 2 * 1024**3
+MAX_VERSION_BYTES = 4 * 1024**3
+MAX_FILENAME_BYTES = 255
+MAX_CONTENT_TYPE_LENGTH = 255
+DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
 
 class SoftwareService:
@@ -100,7 +111,6 @@ class SoftwareService:
                 offset=offset,
             )
 
-
     async def list_all(self, *, limit: int = 100, offset: int = 0) -> list[Software]:
         """List every package on the platform, as aggregates.
 
@@ -111,25 +121,27 @@ class SoftwareService:
         async with self._uow.read_only():
             return await self._uow.software_repo.list_all(limit=limit, offset=offset)
 
-    async def review_admin(self, *, software_id: UUID, action: str, actor_id: UUID) -> Software:
+    async def review_admin(
+        self, *, software_id: UUID, action: str, actor_id: UUID
+    ) -> Software:
         """Apply an administrator moderation decision through the aggregate."""
         software = await self.get(software_id)
         normalized = action.strip().lower()
-        if normalized == 'approve':
+        if normalized == "approve":
             raise SoftwareDomainError(
                 "Administrator approval cannot publish software. Publication "
                 "requires a verified Safe scanner report."
             )
-        elif normalized in {'reject', 'archive'}:
+        elif normalized in {"reject", "archive"}:
             software.archive()
-        elif normalized in {'quarantine', 'suspend'}:
+        elif normalized in {"quarantine", "suspend"}:
             software.suspend()
-        elif normalized == 'restore':
+        elif normalized == "restore":
             software.restore()
-        elif normalized == 'delete':
+        elif normalized == "delete":
             software.mark_deleted(actor_id=actor_id)
         else:
-            raise SoftwareDomainError(f'Unsupported moderation action: {action}')
+            raise SoftwareDomainError(f"Unsupported moderation action: {action}")
         async with self._uow:
             saved = await self._uow.software_repo.save(software)
         await self._dispatch_events(software)
@@ -151,7 +163,9 @@ class SoftwareService:
             raise SoftwareNotFoundError("Software not found.")
         return software
 
-    async def list_versions(self, *, software_id: UUID, user_id: UUID, limit: int) -> list[Version]:
+    async def list_versions(
+        self, *, software_id: UUID, user_id: UUID, limit: int
+    ) -> list[Version]:
         """List all versions of a software.
 
         Returns domain entities; the API layer renders them. Returning the
@@ -167,7 +181,9 @@ class SoftwareService:
 
         return list(software.versions[:limit])
 
-    async def get_version(self, *, software_id: UUID, version_number: str, user_id: UUID) -> Version:
+    async def get_version(
+        self, *, software_id: UUID, version_number: str, user_id: UUID
+    ) -> Version:
         software = await self.get(software_id)
         if not software.is_owned_by(user_id) and not software.is_public():
             raise SoftwareAccessDeniedError("You do not have access to this software.")
@@ -200,7 +216,9 @@ class SoftwareService:
             SoftwareDomainError: If no artifacts were supplied or storage is unset.
             InvalidCurrencyError: If ``currency`` is not a supported ISO 4217 code.
         """
+        uploads = self._validate_uploads()
         uploads = tuple(artifacts)
+
         if not uploads:
             raise SoftwareDomainError("At least one artifact is required.")
         if self._storage is None:
@@ -278,12 +296,17 @@ class SoftwareService:
         saved_storage_keys: list[str] = []
         try:
             for uploaded in artifacts:
-                artifact = await self._process_artifact(version=version, software=software, uploaded=uploaded)
+                artifact = await self._process_artifact(
+                    version=version, software=software, uploaded=uploaded
+                )
                 software.add_artifact_to_version(version=version, artifact=artifact)
                 saved_storage_keys.append(artifact.storage_key)
 
             software.add_version(version)
-            if version.artifacts and all(artifact.status == ArtifactStatus.ACTIVE for artifact in version.artifacts):
+            if version.artifacts and all(
+                artifact.status == ArtifactStatus.ACTIVE
+                for artifact in version.artifacts
+            ):
                 software.publish_version(version.id)
 
             async with self._uow:
@@ -294,7 +317,9 @@ class SoftwareService:
                 try:
                     self._storage.delete(storage_key=storage_key)
                 except Exception:
-                    logger.exception("Failed to clean up stored artifact %s", storage_key)
+                    logger.exception(
+                        "Failed to clean up stored artifact %s", storage_key
+                    )
             raise
 
         # Dispatch only after the transaction has committed. The aggregate
@@ -335,7 +360,9 @@ class SoftwareService:
         if software is None:
             raise SoftwareNotFoundError("Software not found.")
         if not is_admin and not software.is_owned_by(user_id):
-            raise SoftwareAccessDeniedError("Only the owner or an admin can modify this software.")
+            raise SoftwareAccessDeniedError(
+                "Only the owner or an admin can modify this software."
+            )
         return software
 
     async def download_url(
@@ -358,7 +385,9 @@ class SoftwareService:
         try:
             SemVer.parse(version_number)
         except InvalidSemVerError as exc:
-            raise SoftwareDomainError(f"Invalid version format: {version_number}") from exc
+            raise SoftwareDomainError(
+                f"Invalid version format: {version_number}"
+            ) from exc
 
         await self._assert_download_allowed(software=software, user_id=user_id)
 
@@ -368,7 +397,9 @@ class SoftwareService:
             user_id=user_id,
         )
 
-    async def _assert_download_allowed(self, *, software: Software, user_id: UUID) -> None:
+    async def _assert_download_allowed(
+        self, *, software: Software, user_id: UUID
+    ) -> None:
         """Refuse unless the caller may download ``software``.
 
         A purchase satisfies the requirement for paid software; ownership satisfies
@@ -380,7 +411,9 @@ class SoftwareService:
         if software.is_owned_by(user_id):
             return
         if software.requires_payment() and not has_purchase:
-            raise DownloadDeniedError("A purchase is required to download this software.")
+            raise DownloadDeniedError(
+                "A purchase is required to download this software."
+            )
         if not software.is_public() and not has_purchase:
             raise SoftwareAccessDeniedError("This software is not public.")
 
@@ -405,7 +438,9 @@ class SoftwareService:
         try:
             SemVer.parse(version_number)
         except InvalidSemVerError as exc:
-            raise SoftwareDomainError(f"Invalid version format: {version_number}") from exc
+            raise SoftwareDomainError(
+                f"Invalid version format: {version_number}"
+            ) from exc
 
         await self._assert_download_allowed(software=software, user_id=user_id)
 
@@ -482,7 +517,9 @@ class SoftwareService:
 
     async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool:
         async with self._uow.read_only():
-            return await self._uow.software_repo.has_purchase(software_id=software_id, user_id=user_id)
+            return await self._uow.software_repo.has_purchase(
+                software_id=software_id, user_id=user_id
+            )
 
     async def _process_artifact(
         self,
@@ -498,8 +535,12 @@ class SoftwareService:
             raise SoftwareDomainError("Filename is too long.")
 
         content_type = uploaded.content_type or "application/octet-stream"
-        self._validate_artifact_upload(uploaded=uploaded, filename=filename, content_type=content_type)
-        storage_key = f"software/{software.id}/versions/{version.id}/{uuid4()}/{filename}"
+        self._validate_artifact_upload(
+            uploaded=uploaded, filename=filename, content_type=content_type
+        )
+        storage_key = (
+            f"software/{software.id}/versions/{version.id}/{uuid4()}/{filename}"
+        )
         self._storage.save(storage_key=storage_key, source_path=uploaded.temp_path)
 
         artifact = Artifact(
@@ -532,18 +573,71 @@ class SoftwareService:
         except Exception:
             logger.exception("Failed to dispatch %d domain event(s)", len(events))
 
+    #### Cleanup
+    async def _clean_storage(self, storage_keys: Sequence[str]) -> None:
+        """Cleanup storage keys left by cancelled or failed transactions"""
+        for storage_key in reversed(storage_keys):
+            try:
+                # TODO: register function to a worker
+                await asyncio.to_thread(self._storage.delete, storage_key=storage_key)
+            except Exception:
+                logger.info("Failed to cleanup artifact %s", storage_key)
+
+    @classmethod
+    def _validate_uploads(
+        cls, uploads: Sequence[ArtifactUpload]
+    ) -> tuple[ArtifactUpload, ...]:
+        """Validate artifacts uploads"""
+        uploads = tuple(uploads)
+        if not uploads:
+            raise SoftwareDomainError("At least one artifact is required.")
+        if len(uploads) >= MAX_ARTIFACTS_PER_VERSION:
+            raise SoftwareDomainError(
+                f"An artifact can have atmost {MAX_ARTIFACTS_PER_VERSION} artifacts."
+            )
+
+        seen_names: set[str] = set()
+        total_bytes = 0
+
+        for upload in uploads:
+            if upload.size_bytes <= 0:
+                raise SoftwareDomainError("Uploaded file is empty.")
+            if upload.size_bytes >= MAX_ARTIFACT_BYTES:
+                raise SoftwareDomainError("Uploaded file too large.")
+            total_bytes += upload.size_bytes
+
+            name_key = cls._sanitize_filename(upload.filename).casefold()
+            if name_key in seen_names:
+                raise SoftwareDomainError(
+                    "Artifacts filenames must be unique within a version."
+                )
+            seen_names.add(name_key)
+
+            if total_bytes >= MAX_VERSION_BYTES:
+                raise SoftwareDomainError("Combined artifacts size too large.")
+
+            return uploads
+
     @staticmethod
-    def _validate_artifact_upload(*, uploaded: ArtifactUpload, filename: str, content_type: str) -> None:
-        if uploaded.size_bytes <= 0:
-            raise SoftwareDomainError("Uploaded file is empty.")
-        if not filename.strip():
-            raise SoftwareDomainError("Invalid filename.")
-        if len(content_type) > 255:
+    def _validate_content_type(content_type: str) -> None:
+        if len(content_type) > MAX_CONTENT_TYPE_LENGTH:
             raise SoftwareDomainError("Content type is too long.")
 
     @staticmethod
     def _sanitize_filename(filename: str) -> str:
-        safe = Path(filename or "artifact.bin").name.strip()
-        if not safe or safe in {".", ".."}:
+        """Return a safe display name, or raise.
+
+        Keeps only the last path segment (for both ``/`` and ``\\`` separators),
+        normalizes Unicode, and rejects control and format characters. The format
+        category (``Cf``) covers bidirectional overrides such as U+202E, which are
+        used to make ``evil\\u202Efdp.exe`` display as ``evilexe.pdf``.
+        """
+        name = unicodedata.normalize("NFC", filename or "")
+        name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name or name in {".", ".."}:
             raise SoftwareDomainError("Unsafe artifact filename.")
-        return safe
+        if any(unicodedata.category(char) in {"Cc", "Cf"} for char in name):
+            raise SoftwareDomainError("Artifact filename contains invalid characters.")
+        if len(name.encode("utf-8")) > MAX_FILENAME_BYTES:
+            raise SoftwareDomainError("Filename is too long.")
+        return name

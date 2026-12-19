@@ -35,6 +35,7 @@ def _build_email(
     reply_to = reply_to or []
 
     message = EmailMessage()
+    message["From"] = settings.EMAIL_FROM
     message["Subject"] = subject
     message["To"] = recipient
 

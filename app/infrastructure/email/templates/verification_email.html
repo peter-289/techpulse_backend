@@ -1,84 +1,153 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-    <title>Verify Your Tech_Pulse Account</title>
+    <meta name="x-apple-disable-message-reformatting" />
+    <meta name="format-detection" content="telephone=no, date=no, address=no, email=no" />
+    <meta name="color-scheme" content="light" />
+    <meta name="supported-color-schemes" content="light" />
+    <title>Verify your Techpulse email address</title>
+    <!--[if mso]>
+      <noscript>
+        <xml>
+          <o:OfficeDocumentSettings>
+            <o:PixelsPerInch>96</o:PixelsPerInch>
+          </o:OfficeDocumentSettings>
+        </xml>
+      </noscript>
+    <![endif]-->
+    <style>
+      body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+      table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+      body { margin: 0 !important; padding: 0 !important; width: 100% !important; }
+      a { color: #4338ca; }
+      @media only screen and (max-width: 620px) {
+        .container { width: 100% !important; }
+        .px { padding-left: 24px !important; padding-right: 24px !important; }
+        .button-cell { display: block !important; width: 100% !important; }
+        .button-link { display: block !important; text-align: center !important; }
+      }
+    </style>
   </head>
-  <body style="margin: 0; padding: 0; background-color: #f3f6fb; color: #0f1a2b; font-family: 'Segoe UI', Tahoma, Arial, sans-serif;">
-    <!-- Preheader (hidden) -->
-    <div style="display: none; max-height: 0; overflow: hidden; opacity: 0; color: transparent;">
-      Verify your Tech_Pulse account and get started in seconds.
+
+  <body style="margin: 0; padding: 0; background-color: #f8fafc;">
+    <!-- Preheader: shown in inbox previews, hidden in the message -->
+    <div style="display: none; max-height: 0; max-width: 0; overflow: hidden; opacity: 0; mso-hide: all; font-size: 1px; line-height: 1px; color: #f8fafc;">
+      Confirm your email address to activate your Techpulse account. This link works once and expires in {{ expires_in | default('24 hours') }}.
+      &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
     </div>
 
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color: #f3f6fb; padding: 24px 0;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f8fafc" style="background-color: #f8fafc;">
       <tr>
-        <td align="center">
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width: 600px; max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(15, 26, 43, 0.08);">
-            <!-- Header -->
+        <td align="center" style="padding: 32px 16px;">
+
+          <!-- Card -->
+          <table role="presentation" class="container" cellpadding="0" cellspacing="0" border="0" width="560" bgcolor="#ffffff" style="width: 560px; max-width: 560px; background-color: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid #4f46e5; border-radius: 6px;">
+
+            <!-- Wordmark -->
             <tr>
-              <td style="padding: 28px 36px; background: linear-gradient(135deg, #0f1a2b 0%, #1e3a8a 100%); color: #ffffff;">
-                <div style="font-size: 18px; font-weight: 700; letter-spacing: 0.3px;">Tech_Pulse</div>
-                <div style="font-size: 24px; font-weight: 700; margin-top: 8px;">Verify your account</div>
-                <div style="font-size: 14px; opacity: 0.9; margin-top: 6px;">One quick step to secure your access</div>
+              <td class="px" style="padding: 24px 32px; border-bottom: 1px solid #e2e8f0; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 18px; line-height: 24px; font-weight: 700; color: #0f172a; letter-spacing: -0.2px;">
+                Techpulse
               </td>
             </tr>
 
-            <!-- Body -->
+            <!-- Heading and message -->
             <tr>
-              <td style="padding: 28px 36px 8px 36px;">
-                <div style="font-size: 16px; line-height: 1.6;">
-                  Hi <span style="font-weight: 600;">{{ name }}</span>,
-                </div>
-                <div style="font-size: 16px; line-height: 1.6; margin-top: 8px;">
-                  Thanks for creating your Tech_Pulse account. Please confirm your email address to activate your profile and keep your account secure.
-                </div>
-
-                <div style="margin-top: 18px; padding: 14px 16px; background-color: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px;">
-                  <div style="font-size: 13px; color: #475569;">Account email</div>
-                  <div style="font-size: 15px; font-weight: 600; color: #0f172a; margin-top: 4px;">{{ email }}</div>
-                </div>
+              <td class="px" style="padding: 32px 32px 0 32px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0f172a;">
+                <h1 style="margin: 0 0 16px 0; font-size: 24px; line-height: 32px; font-weight: 700; color: #0f172a; letter-spacing: -0.3px;">
+                  Verify your email address
+                </h1>
+                <p style="margin: 0 0 12px 0; font-size: 16px; line-height: 24px; color: #0f172a;">
+                  Hi {{ name | default('there') }},
+                </p>
+                <p style="margin: 0; font-size: 16px; line-height: 24px; color: #475569;">
+                  Confirm your email address to activate your Techpulse account. Until you do, you won't be able to sign in.
+                </p>
               </td>
             </tr>
 
-            <!-- CTA -->
+            <!-- Account email -->
             <tr>
-              <td align="center" style="padding: 18px 36px 24px 36px;">
-                <a href="{{ verification_link }}" style="display: inline-block; background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%); color: #ffffff; text-decoration: none; font-weight: 700; font-size: 16px; padding: 14px 28px; border-radius: 10px; box-shadow: 0 6px 18px rgba(37, 99, 235, 0.25);">
-                  Verify Email Address
-                </a>
+              <td class="px" style="padding: 24px 32px 0 32px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f1f5f9" style="background-color: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 4px;">
+                  <tr>
+                    <td style="padding: 12px 16px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+                      <div style="font-size: 12px; line-height: 16px; color: #64748b;">Account email</div>
+                      <div style="font-size: 14px; line-height: 20px; font-weight: 600; color: #0f172a; margin-top: 2px; word-break: break-all;">{{ email }}</div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- Button -->
+            <tr>
+              <td class="px" style="padding: 24px 32px 0 32px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                  <tr>
+                    <td class="button-cell" align="left">
+                      <!--[if mso]>
+                        <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="{{ verification_link }}" style="height:44px;v-text-anchor:middle;width:220px;" arcsize="9%" stroke="f" fillcolor="#4f46e5">
+                          <w:anchorlock/>
+                          <center style="color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;">Verify email address</center>
+                        </v:roundrect>
+                      <![endif]-->
+                      <!--[if !mso]><!-- -->
+                      <a class="button-link" href="{{ verification_link }}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #4f46e5; border: 1px solid #4f46e5; border-radius: 4px; color: #ffffff; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 15px; line-height: 20px; font-weight: 600; text-decoration: none; padding: 11px 24px;">
+                        Verify email address
+                      </a>
+                      <!--<![endif]-->
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <!-- Expiry -->
+            <tr>
+              <td class="px" style="padding: 16px 32px 0 32px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 20px; color: #475569;">
+                This link can be used once and expires in {{ expires_in | default('24 hours') }}.
               </td>
             </tr>
 
             <!-- Link fallback -->
             <tr>
-              <td style="padding: 0 36px 24px 36px; font-size: 13px; color: #475569; line-height: 1.6;">
-                If the button does not work, copy and paste this link into your browser:
-                <div style="word-break: break-all; color: #1d4ed8; font-weight: 600;">{{ verification_link }}</div>
+              <td class="px" style="padding: 24px 32px 0 32px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 20px; color: #475569;">
+                If the button doesn't work, paste this link into your browser:
+                <div style="margin-top: 8px; font-family: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 13px; line-height: 20px; word-break: break-all; color: #4338ca;">
+                  <a href="{{ verification_link }}" target="_blank" rel="noopener noreferrer" style="color: #4338ca; text-decoration: underline;">{{ verification_link }}</a>
+                </div>
               </td>
             </tr>
 
             <!-- Security note -->
             <tr>
-              <td style="padding: 0 36px 24px 36px; font-size: 13px; color: #64748b; line-height: 1.6;">
-                If you did not create this account, you can safely ignore this email. For help, reply to this message or contact support.
+              <td class="px" style="padding: 32px 32px 32px 32px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                  <tr>
+                    <td style="border-top: 1px solid #e2e8f0; padding-top: 20px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 20px; color: #475569;">
+                      <strong style="color: #0f172a; font-weight: 600;">Didn't create an account?</strong>
+                      Ignore this email. The account stays inactive unless this link is used. Techpulse never asks for your password by email, and you shouldn't forward this link to anyone.
+                    </td>
+                  </tr>
+                </table>
               </td>
             </tr>
 
-            <!-- Footer -->
+          </table>
+
+          <!-- Footer -->
+          <table role="presentation" class="container" cellpadding="0" cellspacing="0" border="0" width="560" style="width: 560px; max-width: 560px;">
             <tr>
-              <td style="padding: 18px 36px 28px 36px; background-color: #f8fafc; font-size: 12px; color: #64748b; line-height: 1.6; border-top: 1px solid #e5e7eb;">
-                <div style="font-weight: 600; color: #334155;">Tech_Pulse</div>
-                <div>Security and product updates for modern teams.</div>
-                <div style="margin-top: 6px;">This is an automated message. Please do not share your verification link.</div>
+              <td class="px" align="left" style="padding: 20px 32px 0 32px; font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 12px; line-height: 18px; color: #64748b;">
+                Sent to {{ email }} because an account was created on Techpulse. This is an automated message, so replies aren't monitored.
+                Questions? Contact <a href="mailto:{{ support_email }}" style="color: #64748b; text-decoration: underline;">{{ support_email }}</a>.
               </td>
             </tr>
           </table>
 
-          <div style="font-size: 12px; color: #94a3b8; margin-top: 16px;">
-            Need help? Contact support@tech_pulse.com
-          </div>
         </td>
       </tr>
     </table>

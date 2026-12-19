@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.lifespan import app_lifespan
 from app.exceptions.handlers import register_exception_handlers
 from app.modules.analytics.analytics_router import router as analytics_router
-from app.modules.authentication.auth_router import router as auth_router
+from app.modules.authentication.api.auth_router import router as auth_router
 from app.modules.resource.api.routers.resources_router import router as resource_router
 from app.modules.security.api.router.admin_router import router as admin_router
 from app.modules.security.api.router.security_router import router as security_router

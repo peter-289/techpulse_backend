@@ -2,10 +2,12 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.modules.shared.dependencies import get_db
 from app.modules.security.dependencies import CurrentUser, get_current_user
+from app.modules.shared.dependencies import get_db
+from app.modules.user.application.services.support_chat_service import (
+    SupportChatService,
+)
 from app.modules.user.dependencies import get_support_ai
-from app.modules.user.application.services.support_chat_service import SupportChatService
 from app.modules.user.domain.ports.support_ai import SupportAI
 from app.modules.user.schema.support_chat_schema import (
     SupportChatMessageRead,
@@ -38,7 +40,9 @@ async def send_message(
     service: SupportChatService = Depends(get_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    message = await service.ask(user_id=str(current_user.user_id), message=payload.message)
+    message = await service.ask(
+        user_id=str(current_user.user_id), message=payload.message
+    )
     return {"message_id": message.id, "assistant_reply": message.assistant_message}
 
 

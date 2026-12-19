@@ -9,8 +9,6 @@ from app.infrastructure.storage.local_storage import (
 )
 
 
-
-
 # Mail management configuration
 @dataclass(frozen=True)
 class MailConfig:

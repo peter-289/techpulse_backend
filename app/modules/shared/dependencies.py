@@ -29,11 +29,13 @@ resolves its services lazily; see that module's docstring and
 from __future__ import annotations
 
 from fastapi import Depends
+from fastapi.requests import Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.db_setup import SessionLocal
 from app.infrastructure.database.unit_of_work import UnitOfWork
+from app.infrastructure.email.queue_service import EmailQueueService
 from app.infrastructure.redis.client import redis_manager
 
 
@@ -52,3 +54,11 @@ def get_redis() -> Redis | None:
 # === GET UNIT OF WORK ===
 def get_unit_of_work(session: AsyncSession = Depends(get_db)) -> UnitOfWork:
     return UnitOfWork(session=session)
+
+
+# Get email queue
+def get_email_queue(request: Request) -> EmailQueueService:
+    email_queue = getattr(request.app.state, "email_queue", None)
+    if email_queue is None:
+        raise RuntimeError("Email queue not initialized")
+    return email_queue

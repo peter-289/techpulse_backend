@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Callable
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
@@ -112,7 +112,7 @@ async def revalidate_access_token(
     session = await session_repo.get_by_id(claims.session_id)
     if session is None:
         raise credentials_exception
-    if not session.is_usable_at(datetime.now(timezone.utc)):
+    if not session.is_usable_at(datetime.now(UTC)):
         raise credentials_exception
     if str(session.user_id) != str(claims.user_id):
         raise credentials_exception
@@ -124,7 +124,9 @@ async def revalidate_access_token(
     return CurrentUser(user_id=claims.user_id, role=_normalize_role(user.role))
 
 
-async def resolve_optional_user(request: Request, uow: UnitOfWork) -> CurrentUser | None:
+async def resolve_optional_user(
+    request: Request, uow: UnitOfWork
+) -> CurrentUser | None:
     """Best-effort principal for attribution. Never use for authorization."""
     token = _bearer_from_request(request)
     if not token:
@@ -155,11 +157,13 @@ async def get_current_user_optional(
 # Get the current user from the token sent to them in the header or cookie
 # THIS IS A DEPENDENCY
 async def get_current_user(
-        request: Request,
-        token: str = Depends(oauth2_scheme),
-        uow: UnitOfWork = Depends(get_unit_of_work),
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    uow: UnitOfWork = Depends(get_unit_of_work),
 ) -> CurrentUser:
-    raw = token or (request.cookies.get(settings.ACCESS_COOKIE_NAME) if request else None)
+    raw = token or (
+        request.cookies.get(settings.ACCESS_COOKIE_NAME) if request else None
+    )
     if not raw:
         raise credentials_exception
     return await _resolve(raw, uow)

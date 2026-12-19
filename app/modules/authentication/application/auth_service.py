@@ -6,10 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.core.config import settings
 from app.exceptions.exceptions import DomainError, NotFoundError, UnauthorizedError
-from app.infrastructure.email.email_service.email_service import (
-    send_password_reset_email,
-)
-from app.infrastructure.email.email_service.email_worker import queue_verification_email
+from app.infrastructure.email.queue_service import EmailQueueService
 from app.modules.authentication.domain.ports.unit_of_work import (
     AuthenticationUnitOfWork,
 )
@@ -42,11 +39,15 @@ def _dummy_password_hash() -> str:
 
 class AuthService:
     def __init__(
-        self, uow: AuthenticationUnitOfWork, abuse_protection: AbuseProtection
+        self,
+        uow: AuthenticationUnitOfWork,
+        abuse_protection: AbuseProtection,
+        email_queue: EmailQueueService,
     ):
         self.uow = uow  # Context manager
         self._abuse = abuse_protection
         self._tokens = TokenManager(abuse_protection=abuse_protection)
+        self._email_queue = email_queue
 
     # Login API
     async def login(
@@ -131,19 +132,17 @@ class AuthService:
             await self.uow.user_repo.save(user_acc)
 
     # Enqueue a verification email
-    def enqueue_verification_email(self, background_tasks, payload) -> None:
+    async def enqueue_verification_email(self, payload) -> None:
         """Enqueue verification email."""
         try:
             token = self._tokens.create_email_verification_token(payload.id)
-            queue_verification_email(
-                background_tasks=background_tasks,
+            print(f"[email verification token]: {token}")
+            await self._email_queue.enqueue_verification_email(
                 token=token,
                 email=payload.email,
                 name=payload.full_name,
-                user_id=payload.id,
             )
-
-            logger.info("Email dispatched.")
+            logger.info("[registration] Verification Email enqueued.")
         except DomainError as e:
             raise e
 
@@ -181,15 +180,13 @@ class AuthService:
         return refresh_token, session
 
     # Request password reset and apply rate limiting.
-    async def request_password_reset(self, email: str, background_tasks) -> str:
+    async def request_password_reset(self, email: str) -> str:
         """Request password reset and apply rate limt."""
         await self._abuse.guard_password_reset(email)
-        return await self._request_password_reset(
-            email=email, background_tasks=background_tasks
-        )
+        return await self._request_password_reset(email=email)
 
     # Request password reset
-    async def _request_password_reset(self, email: str, background_tasks) -> str:
+    async def _request_password_reset(self, email: str) -> str:
         # Intentional generic response to avoid account enumeration.
         normalized_email = (email or "").strip().lower()
         if not normalized_email:
@@ -206,15 +203,12 @@ class AuthService:
 
         # Create a password reset token
         token = self._tokens.create_password_reset_token(user.id)
-
-        # add a to send a reset token
-        background_tasks.add_task(
-            send_password_reset_email,
-            token,
-            user.email,
-            user.full_name,
+        await self._email_queue.enqueue_password_reset_email(
+            token=token,
+            email=user.email,
+            name=user.full_name,
         )
-        logger.info("Email dispatched.")
+        logger.info("[password reset] Email enqueued")
         return "If email is registered you will recieve an email with a reset link."
 
     async def reset_password(
