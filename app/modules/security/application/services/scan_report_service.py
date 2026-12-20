@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infrastructure.database.models.security_scan_report import SecurityScanReportModel
+from app.infrastructure.database.models.security_scan_report import (
+    SecurityScanReportModel,
+)
 from app.modules.software_management.domain.entities.artifact import Artifact
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 async def record_upload_scan_reports(
