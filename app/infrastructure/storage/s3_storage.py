@@ -11,15 +11,16 @@ Requires ``boto3`` and ``botocore`` >= 1.36 (for the checksum settings below).
 
 from __future__ import annotations
 
-import logging
 import hashlib
+import logging
 import re
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import BinaryIO, Iterator
+from typing import BinaryIO
 from urllib.parse import quote, urlparse
 
 import boto3
@@ -34,18 +35,19 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
+from app.modules.software_management.domain.ports.download_signer import (
+    SignedDownloadUrl,
+)
 from app.modules.software_management.domain.ports.storage import (
     ArtifactPromoter,
     PublishedStore,
     QuarantineStore,
     StorageError,
     StorageFileNotFoundError,
-    StorageSecurityError,
     StorageUnavailableError,
     StorageWriteError,
     StoredObject,
 )
-from app.modules.software_management.domain.ports.download_signer import SignedDownloadUrl
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +349,9 @@ class S3Storage:
         class HashingReader:
             def read(self, size: int = -1) -> bytes:
                 nonlocal total
-                bounded = 1024 * 1024 if size is None or size < 0 else min(size, 1024 * 1024)
+                bounded = (
+                    1024 * 1024 if size is None or size < 0 else min(size, 1024 * 1024)
+                )
                 chunk = source.read(bounded)
                 if not chunk:
                     return b""
@@ -488,9 +492,7 @@ class S3Storage:
             copied = self.stat(storage_key=key, area=StorageArea.PUBLISHED)
             if copied.size_bytes != source.size_bytes or copied.sha256 != source.sha256:
                 self._best_effort_delete(self._bucket(StorageArea.PUBLISHED), key)
-                raise StorageWriteError(
-                    "Promoted object does not match the original."
-                )
+                raise StorageWriteError("Promoted object does not match the original.")
 
         # Only now is it safe to drop the quarantine copy. Re-running promote after
         # a crash lands here with the published copy already in place.
@@ -589,13 +591,9 @@ class S3QuarantineStore(QuarantineStore):
         )
 
     def stat(self, *, storage_key: str) -> StoredObject:
-        return self._storage.stat(
-            storage_key=storage_key, area=StorageArea.QUARANTINE
-        )
+        return self._storage.stat(storage_key=storage_key, area=StorageArea.QUARANTINE)
 
-    def open_stream(
-        self, *, storage_key: str, expected_etag: str | None = None
-    ):
+    def open_stream(self, *, storage_key: str, expected_etag: str | None = None):
         # ETag-pinned reads are a quarantine-relay concern; the adapter owns
         # the conditional GET.
         return self._storage.open_stream(
@@ -608,9 +606,7 @@ class S3QuarantineStore(QuarantineStore):
         )
 
     def delete(self, *, storage_key: str) -> None:
-        self._storage.delete(
-            storage_key=storage_key, area=StorageArea.QUARANTINE
-        )
+        self._storage.delete(storage_key=storage_key, area=StorageArea.QUARANTINE)
 
 
 class S3PublishedStore(PublishedStore):
@@ -620,23 +616,17 @@ class S3PublishedStore(PublishedStore):
         self._storage = storage
 
     def exists(self, *, storage_key: str) -> bool:
-        return self._storage.exists(
-            storage_key=storage_key, area=StorageArea.PUBLISHED
-        )
+        return self._storage.exists(storage_key=storage_key, area=StorageArea.PUBLISHED)
 
     def delete(self, *, storage_key: str) -> None:
-        self._storage.delete(
-            storage_key=storage_key, area=StorageArea.PUBLISHED
-        )
+        self._storage.delete(storage_key=storage_key, area=StorageArea.PUBLISHED)
 
     def open(self, *, storage_key: str) -> BinaryIO:
         # The underlying adapter reads this area only; quarantine is not
         # reachable from a PublishedStore handle.
         return self._storage.open(storage_key=storage_key)
 
-    def presign_download(
-        self, *, storage_key: str, filename: str
-    ) -> SignedDownloadUrl:
+    def presign_download(self, *, storage_key: str, filename: str) -> SignedDownloadUrl:
         url, ttl = self._storage.presign_download(
             storage_key=storage_key, filename=filename
         )
@@ -671,9 +661,7 @@ class S3ArtifactPromoter(ArtifactPromoter):
                 storage_key=storage_key, area=StorageArea.PUBLISHED
             )
             if published.sha256 != expected_sha256:
-                raise StorageWriteError(
-                    "Published object does not match the scan."
-                )
+                raise StorageWriteError("Published object does not match the scan.")
             return
         if source.sha256 != expected_sha256:
             raise StorageWriteError("Quarantine checksum does not match the scan.")
@@ -701,15 +689,11 @@ class S3ArtifactPromoter(ArtifactPromoter):
             except Exception as exc:
                 raise _translate(exc, "promote") from exc
 
-        copied = self._storage.stat(
-            storage_key=storage_key, area=StorageArea.PUBLISHED
-        )
+        copied = self._storage.stat(storage_key=storage_key, area=StorageArea.PUBLISHED)
         if copied.size_bytes != source.size_bytes or copied.sha256 != expected_sha256:
             self._storage._best_effort_delete(
                 self._storage._bucket(StorageArea.PUBLISHED), storage_key
             )
             raise StorageWriteError("Promoted object failed integrity verification.")
 
-        self._storage.delete(
-            storage_key=storage_key, area=StorageArea.QUARANTINE
-        )
+        self._storage.delete(storage_key=storage_key, area=StorageArea.QUARANTINE)

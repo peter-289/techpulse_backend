@@ -62,6 +62,7 @@ suite rather than by convention: a port may not silently default
 | 0039 | [Publish bounded, atomic runner evidence](0039-runner-evidence-file-contract.md) | Proposed — Gate 1 review required |
 | 0040 | [Journal jobs and recover by teardown, never VM resume](0040-runner-journal-and-crash-recovery.md) | Proposed — Gate 1 review required |
 | 0041 | [The generation-2 split storage ports are the only artifact-storage generation](0041-generation-two-split-storage-ports-are-the-only-generation.md) | Accepted |
+| 0042 | [Scan relay enablement semantics, and serial worker pools](0042-scan-relay-enablement-semantics-and-serial-pools.md) | Accepted |
 
 ## Template
 
@@ -106,3 +107,4 @@ breakdown, including the code for review, see `docs/REVIEW.md`.
 | 8 | `admin_router` into `security`; `LogTail` port; ratchet drained | 0001, 0002, 0012 |
 | 9a | Port members may not silently default; `ARCHITECTURE.md` corrected and checked | 0001, 0004, 0013, 0014 |
 | 10 | Generation-1 storage removed; split quarantine/published/promoter ports over S3-compatible storage are the only generation | 0003, 0041 |
+| 11 | Scan relay wired: worker composition, reconcile cron producer, fail-closed enablement, version publication on the last Safe verdict | 0017, 0026, 0028, 0042 |

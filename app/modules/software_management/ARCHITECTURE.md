@@ -737,9 +737,22 @@ the same transaction boundary as the activation, then records the verdict and
 activates via `ActivationPath.SAFE_VERDICT`. A promotion whose checksum or ETag
 does not match the scan is refused before anything is copied, and a crash after
 the copy but before the commit is recoverable because the promoter treats an
-already-verified published object as idempotent. No API route calls this
-service; it is the worker composition's to inject (§8.3), and until that
-composition exists nothing transitions an artifact out of `SCAN_PENDING`.
+already-verified published object as idempotent.
+
+The same transaction **publishes the version** when this activation is what
+completes it: `Version.publish` requires every artifact to be downloadable, so
+the last artifact's safe verdict is the moment the version becomes
+`PUBLISHED` and therefore downloadable. Publication is never partial — a
+version with artifacts still scanning stays `DRAFT` — and it is a consequence
+of the verdict, not its precondition: if the aggregate refuses (archived
+software, a revoked version), the artifact stays activated and the version
+stays unpublished. The version row is persisted with the same
+compare-and-set discipline as the artifact row (`save_version_transition`),
+and the `VersionPublishedEvent` the aggregate records is dispatched with the
+transition's events rather than left pending.
+
+No API route calls this service; the scan workers do, through the composition
+described in §8.3.
 
 ---
 
@@ -841,17 +854,43 @@ synchronous scan fallback, and an artifact whose verdict never arrives stays
 | `HttpScannerClient` | mTLS scanner adapter with streaming content upload, in the scanning module's `infrastructure/`. Implements the `ScannerClient` and `ScannerRelayClient` ports. |
 | `FakeScannerClient` | Deterministic double for lifecycle and crash-recovery tests; scripted reports, admission capacity, rejection. |
 
-**The worker composition that would inject these into the relay is not built
-yet.** No `on_startup` constructs the orchestrator, the quarantine store view,
-the promoter or a scanner client, and no producer enqueues the first relay job —
-so the queues stay empty and nothing promotes. This is the documented remaining
-invariant (`docs/scan-relay/software-download-integration.md`): the worker
-composition must inject `ArtifactLifecycleService` with the approved
-`ArtifactPromoter` before scanner enforcement is enabled, and no API route may
-perform that promotion.
+**The worker composition is built** (`app/workers/scan_context.py`): the arq
+settings classes supply `on_startup`/`on_shutdown` hooks that construct the
+repository on a worker-owned session, the orchestrator, the quarantine store
+view, the promoter, the lifecycle service and the scanner client, and the
+control pool runs `reconcile_scan_jobs` on a cron — the producer that turns
+committed `ScanJob` rows into Redis wake-ups. PostgreSQL stays the source of
+truth for every claim and lease; Redis carries wake-ups only, and a lost Redis
+changes latency, never correctness.
+
+Enablement is fail-closed and decided by settings: `SCANNER_INTEGRATION_MODE=off`
+(without `SCANNER_ALLOW_FAKE`) starts the workers inert — jobs accumulate in
+PostgreSQL, artifacts stay `SCAN_PENDING`, and the security views show them as
+queued. `SCANNER_ALLOW_FAKE` is the explicit development opt-in that runs the
+pipeline against the deterministic fake scanner; production rejects it outright.
+Any active mode requires the mTLS endpoint and certificate files the settings
+validator enforces.
+
+Two invariants the composition keeps:
+
+* **One job at a time per worker process** (`max_jobs = 1` on both pools). The
+  session, repository and unit of work are shared for the process lifetime,
+  which is safe only while jobs are serial; throughput comes from replicas.
+* **The transfer lease is released inside the fenced save that commits the
+  `SCANNING` transition** — the lease protected the transfer, and holding it
+  would park a scanned job until expiry, where the control claim (which
+  refuses another owner's live lease) could not pick it up.
+
+Verdicts are applied *before* the job is marked complete, so a crash between
+the two re-polls and re-applies idempotently instead of stranding the
+artifact; the lifecycle service no-ops an already-applied verdict for the same
+job. Report verification is the baseline `StrictReportVerifier` (identity,
+checksum, size, score); the production signed-report verifier is a separate
+adapter that does not exist yet.
 
 *(not implemented)* `ClamAVScanner`, `VirusTotalScanner`, a `HeuristicScanner` by
-that name, and the worker composition itself.
+that name, and the Ed25519 signed-report verifier for production scanner
+reports.
 
 ### 8.4 Event delivery
 

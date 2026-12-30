@@ -8,12 +8,16 @@ from app.modules.software_management.domain.entities.artifact import (
     ActivationPath,
     Artifact,
 )
+from app.modules.software_management.domain.entities.software import Software
+from app.modules.software_management.domain.entities.version import Version
 from app.modules.software_management.domain.events import ArtifactStatusChangedEvent
 from app.modules.software_management.domain.exceptions import (
     ArtifactNotFoundError,
     InvalidStateTransitionError,
+    MalwareScanPendingError,
     SoftwareNotFoundError,
 )
+from app.modules.shared.enums import VersionStatus
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
@@ -146,23 +150,65 @@ class ArtifactLifecycleService:
                 at=now,
                 job_id=job_id,
             )
+            published = self._publish_version_if_ready(
+                software, artifact.version_id
+            )
             await self._uow.software_repo.save_artifact_transition(
                 artifact, expected_status=previous
             )
-        if self._event_publisher is not None:
-            await self._event_publisher.publish(
-                [
-                    ArtifactStatusChangedEvent(
-                        aggregate_id=software.id,
-                        actor_id=software.owner_id,
-                        occurred_at=now,
-                        software_id=software.id,
-                        version_id=artifact.version_id,
-                        artifact_id=artifact.id,
-                        status=artifact.status.value,
-                    )
-                ]
+            if published is not None:
+                await self._uow.software_repo.save_version_transition(
+                    published, expected_status="draft"
+                )
+        events = [
+            ArtifactStatusChangedEvent(
+                aggregate_id=software.id,
+                actor_id=software.owner_id,
+                occurred_at=now,
+                software_id=software.id,
+                version_id=artifact.version_id,
+                artifact_id=artifact.id,
+                status=artifact.status.value,
             )
+        ]
+        # The aggregate may have recorded more than the artifact transition —
+        # publishing a version records VersionPublishedEvent — and those are
+        # facts of this same committed transaction, so they are dispatched
+        # with it rather than left in a pending list nobody drains.
+        events.extend(software.pull_events())
+        if self._event_publisher is not None:
+            await self._event_publisher.publish(events)
+
+    def _publish_version_if_ready(
+        self, software: Software, version_id: UUID
+    ) -> Version | None:
+        """Publish the version once every one of its artifacts is downloadable.
+
+        The verified Safe verdict is the only thing that activates artifacts,
+        so it is also the only thing that can complete a version: the last
+        artifact's activation is what satisfies ``Version.publish``'s "every
+        artifact downloadable" rule. A version with artifacts still scanning
+        stays ``DRAFT`` — publication is never partial.
+
+        Publication is a consequence of the verdict, not its precondition: if
+        the aggregate refuses (archived software, a revoked version), the
+        artifact stays activated and the version stays unpublished. The
+        download path gates on the version anyway, so nothing becomes
+        reachable that should not be.
+        """
+        try:
+            version = software.get_version(version_id)
+        except SoftwareNotFoundError:
+            return None
+        if version.status is not VersionStatus.DRAFT:
+            return None
+        if not all(artifact.is_downloadable() for artifact in version.artifacts):
+            return None
+        try:
+            software.publish_version(version_id)
+        except (InvalidStateTransitionError, MalwareScanPendingError):
+            return None
+        return version
 
     async def mark_scan_failed(
         self, *, artifact_id: UUID, job_id: UUID | None, reason: str | None

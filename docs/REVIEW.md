@@ -1950,3 +1950,31 @@ ADR 0041. The audit that opened this phase found two storage generations coexist
 ### State after the phase
 
 `python -m pytest` collects cleanly again (it could not at the start of the phase) and the suite is green except for four pre-existing layer-boundary failures (R2/R4/R5/R8 — the scanning and security work that landed after phase 9a, recorded in ARCHITECTURE.md section 3.1 with the refactor each one needs) and the Redis success test where no Redis is running. The scan-relay pipeline remains severed at the worker composition — no producer, no `on_startup`, no scanner/promoter construction — which is the documented invariant in `docs/scan-relay/software-download-integration.md` and the next phase's work; until it lands, uploaded artifacts stay `SCAN_PENDING` and nothing promoted is downloadable. Fail-closed, and now with one storage vocabulary instead of two.
+
+---
+
+## Phase 11 — The severed scan relay is wired
+
+ADR 0042. The relay machinery from the groundwork commit was complete at the component level and severed at the composition level: nothing produced queue wake-ups, the arq settings classes had no startup hook (every job would have died on a `KeyError`), and no code constructed the orchestrator, lifecycle service, promoter or scanner client. Artifacts could not leave `SCAN_PENDING`, so no uploaded artifact was downloadable. This phase connects them, and closes a fourth severance found while doing it: nothing published the version after its artifacts activated.
+
+### Wired
+
+- `app/workers/scan_context.py` — the composition: per-process repository on a worker-owned session, quarantine store view + promoter (worker S3 identity when configured, API identity with a logged fallback in development), scanner client selected from settings (fake only via the explicit opt-in), `StrictReportVerifier`, `ArtifactLifecycleService` with the promoter, and the orchestrator. `on_startup`/`on_shutdown` hook them into arq.
+- `ControlWorkerSettings` runs `reconcile_scan_jobs` on an arq cron — the producer that recovers expired leases and turns due `scan_jobs` rows into wake-ups. PostgreSQL stays authoritative; Redis carries wake-ups only.
+- `SCANNER_INTEGRATION_MODE=off` (without `SCANNER_ALLOW_FAKE`) starts both pools inert: fail-closed, as documented. The dev/staging validator now accepts `SCANNER_ALLOW_FAKE` in place of the mTLS endpoint; production still rejects the fake outright.
+- Both pools are `max_jobs = 1`: the session and repositories are process-lifetime objects, and serial execution is what makes sharing them safe. Throughput scales with replicas.
+- The legacy metadata-only submit/poll pool (`WorkerSettings`, `submit_scan_job`, `poll_scan_job`, `orchestrator.submit`/`enqueue`, the compose `scanning-worker` service) is removed — the relay's admit-and-transfer invariant supersedes it and nothing ever enqueued to it.
+
+### Fixed while wiring
+
+- **Version publication** — `publish_version` had no production caller: a fully activated artifact still sat on a `DRAFT` version, which is not downloadable. `ArtifactLifecycleService._apply_safe_verdict` now publishes the version when the activation completes it (every artifact downloadable), via a new compare-and-set `save_version_transition`, in the same transaction as the artifact transition, and dispatches the `VersionPublishedEvent` with it.
+- **Lease hand-off** — a successful relay kept the transfer lease until expiry, so the control claim (which refuses another owner's live lease) could not poll for up to `RELAY_LEASE_SECONDS`. The lease is now released inside the fenced save that commits the `SCANNING` transition.
+- **Verdict-before-complete ordering** — `orchestrator.poll` applied the lifecycle verdict *after* marking the job `COMPLETED`; a crash between the two left a completed (no longer due) job whose artifact was stranded in `SCANNING`. The verdict now applies first; the re-poll re-applies it idempotently.
+- `save_fenced` is a single atomic `UPDATE ... WHERE` compare-and-set instead of read-check-write: the Python-side comparison of `lease_expires_at` broke on SQLite (naive vs aware datetimes — `DateTime(timezone=True)` is real on PostgreSQL, not on SQLite), and the read-check-write form had a window the CAS closes. The session's copy of the row is refreshed after a successful write so later same-session reads cannot hand back stale state. `claim` normalises the lease it reads back for the same reason.
+- `save_artifact_transition` and the artifact mapper bound `scan_job_id` as `str` against a native UUID column — a `StatementError` on every backend, latent because nothing had exercised the transition against a real database. The end-to-end test is what caught it.
+
+### Verification
+
+`tests/integration/test_scan_relay_pipeline.py` drives the real worker functions over a real database, one session per phase the way separate worker processes would: upload commits the artifact and its durable job; the reconcile cron produces the wake-up; the transfer worker claims, leases, relays the quarantined bytes (hashed and size-verified against the job metadata) and commits `SCANNING` with the lease released; the control worker polls, the verified Safe verdict promotes the object, activates the artifact and publishes the version; the download path authorizes, signs and serves the published bytes. The malicious variant pins the other half: nothing activated, nothing published, download refused. Unit tests cover the composition's decisions (enablement matrix, scanner selection, worker-identity preference, inert startup).
+
+Suite after the phase: 841 passed, 16 skipped, 4 failed — the four are the pre-existing layer-boundary debt (R2/R4/R5/R8) recorded in ARCHITECTURE.md §3.1, unchanged by this work.

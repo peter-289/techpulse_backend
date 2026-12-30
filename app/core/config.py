@@ -396,10 +396,12 @@ class AppSettings(BaseSettings):
             self.SCANNER_INTEGRATION_MODE != "off"
             and self.ENVIRONMENT in {"development", "staging"}
             and not self.SCANNER_ENDPOINT_URL
+            and not self.SCANNER_ALLOW_FAKE
         ):
             raise RuntimeError(
                 "Scanner shadow/enforce modes cannot start until the pull-based "
-                "scanner transport and private object-storage adapter are configured."
+                "scanner transport is configured, or SCANNER_ALLOW_FAKE opts the "
+                "environment into the deterministic fake scanner for development."
             )
         self.WORKER_POOL = (self.WORKER_POOL or "all").strip().lower()
         if self.WORKER_POOL not in {"all", "transfer", "control"}:

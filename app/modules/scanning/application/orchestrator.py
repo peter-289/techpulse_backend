@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from app.modules.scanning.domain.ports import (
     ArtifactLifecyclePort,
@@ -31,89 +31,6 @@ class ScanOrchestrator:
         self._scanner = scanner
         self._verifier = verifier
         self._lifecycle = lifecycle
-
-    async def enqueue(
-        self,
-        *,
-        artifact_id: UUID,
-        version_id: UUID,
-        software_id: UUID,
-        object_key: str,
-        expected_sha256: str,
-        expected_size: int,
-        expected_etag: str | None,
-        platform: str,
-        declared_filename: str,
-        priority: int = 0,
-        attempt: int = 1,
-    ) -> ScanJob:
-        now = datetime.now(UTC)
-        job = ScanJob(
-            id=uuid4(),
-            artifact_id=artifact_id,
-            version_id=version_id,
-            software_id=software_id,
-            attempt=attempt,
-            idempotency_key=f"{artifact_id}:{attempt}",
-            object_key=object_key,
-            expected_sha256=expected_sha256,
-            expected_size=expected_size,
-            expected_etag=expected_etag,
-            platform=platform,
-            declared_filename=declared_filename,
-            priority=priority,
-            state=ScanJobState.QUEUED,
-            scanner_job_id=None,
-            submitted_at=None,
-            last_polled_at=None,
-            next_poll_at=None,
-            completed_at=None,
-            verdict=None,
-            risk_score=None,
-            report_ref=None,
-            report_sha256=None,
-            scanner_version=None,
-            rules_version=None,
-            model_version=None,
-            error_code=None,
-            error_detail=None,
-            promoted_at=None,
-            created_at=now,
-            updated_at=now,
-        )
-        await self._repository.add(job)
-        return job
-
-    async def submit(self, job: ScanJob) -> ScanJob:
-        request = ScanRequest(
-            submission_id=job.artifact_id,
-            object_key=job.object_key,
-            expected_sha256=job.expected_sha256,
-            expected_size=job.expected_size,
-            expected_etag=job.expected_etag,
-            platform=job.platform,
-            declared_filename=job.declared_filename,
-            priority=job.priority,
-            idempotency_key=job.idempotency_key,
-        )
-        try:
-            result = await self._scanner.submit(request)
-            now = datetime.now(UTC)
-            job.submit(
-                scanner_job_id=result.scanner_job_id,
-                at=now,
-                next_poll_at=now + timedelta(seconds=5),
-            )
-            await self._lifecycle.mark_scanning(
-                artifact_id=job.artifact_id, job_id=job.id
-            )
-            await self._repository.save(job)
-            return job
-        except Exception:
-            await self._fail(
-                job, code="submit_failed", detail="Scanner submission failed."
-            )
-            raise
 
     async def relay(
         self,
@@ -198,6 +115,13 @@ class ScanOrchestrator:
             at=now,
             next_poll_at=now + timedelta(seconds=5),
         )
+        if lease_owner is not None:
+            # The lease protected the transfer, which is done; the scanning
+            # phase belongs to the control pool. Releasing it inside the same
+            # fenced save hands the job over immediately — holding it would
+            # park a SCANNING job until the lease expires, and the control
+            # claim refuses a job whose lease is held by another owner.
+            job.release_lease(owner=lease_owner, at=now)
         if lease_owner is not None and fencing_token is not None:
             if not await self._repository.save_fenced(
                 job, owner=lease_owner, fencing_token=fencing_token
@@ -238,6 +162,19 @@ class ScanOrchestrator:
         try:
             report = await self._scanner.fetch_report(job.scanner_job_id)
             self._verifier.verify(report, job)
+            # The verdict is applied *before* the job is marked complete. A
+            # crash between the two re-polls the job (it is still SCANNING,
+            # still due) and re-applies idempotently — the lifecycle service
+            # no-ops an already-applied verdict for the same job. The reverse
+            # order stranded the artifact: a COMPLETED job is no longer due,
+            # so nothing would ever drive its artifact out of SCANNING.
+            await self._lifecycle.apply_verdict(
+                artifact_id=job.artifact_id,
+                job_id=job.id,
+                verdict=report.verdict.value,
+                reported_sha256=report.sha256,
+                expected_etag=job.expected_etag,
+            )
             job.complete(
                 verdict=report.verdict,
                 risk_score=report.risk_score,
@@ -250,13 +187,6 @@ class ScanOrchestrator:
             job.model_version = report.model_version
             await self._save(
                 job, lease_owner=lease_owner, fencing_token=fencing_token
-            )
-            await self._lifecycle.apply_verdict(
-                artifact_id=job.artifact_id,
-                job_id=job.id,
-                verdict=report.verdict.value,
-                reported_sha256=report.sha256,
-                expected_etag=job.expected_etag,
             )
             return job
         except Exception:

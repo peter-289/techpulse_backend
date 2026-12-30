@@ -3,6 +3,7 @@ from uuid import UUID
 
 from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.domain.entities.software import Software
+from app.modules.software_management.domain.entities.version import Version
 from app.modules.software_management.domain.value_objects import (
     ArtifactBrowserItem,
     SoftwareCard,
@@ -28,6 +29,18 @@ class ISoftwareRepository(Protocol):
         self, artifact: Artifact, *, expected_status: str
     ) -> None:
         """Persist an Artifact transition with compare-and-set semantics."""
+        ...
+
+    async def save_version_transition(
+        self, version: Version, *, expected_status: str
+    ) -> None:
+        """Persist a Version status change with compare-and-set semantics.
+
+        The targeted counterpart to ``save_artifact_transition``: the verified
+        Safe-verdict workflow activates an artifact and publishes its version
+        in one transaction, and the version row gets the same stale-write
+        rejection the artifact row has.
+        """
         ...
 
     async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool:

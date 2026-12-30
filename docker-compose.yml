@@ -176,28 +176,10 @@ services:
     stop_grace_period: 30s
     logging: *default-logging
 
-  # Scanner orchestration worker. The real scanner client is configured in the
-  # scanning module; this process never parses artifact contents.
-  scanning-worker:
-    <<: *backend-image
-    container_name: techpulse-scanning-worker
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
-    entrypoint: ["arq", "app.workers.scanning_worker.WorkerSettings"]
-    depends_on:
-      redis:
-        condition: service_healthy
-    healthcheck:
-      disable: true
-    stop_grace_period: 30s
-    logging: *default-logging
-
-  # Relay and control pools are separate so scanner polling cannot consume
-  # transfer capacity. PostgreSQL remains authoritative for claims and leases.
+  # Relay and control pools. PostgreSQL remains authoritative for claims and
+  # leases; Redis carries wake-ups only. The control pool also runs the
+  # reconciliation cron — the producer that turns durable scan_jobs rows into
+  # wake-ups. With SCANNER_INTEGRATION_MODE=off both pools start inert.
   scanning-transfer-worker:
     <<: *backend-image
     container_name: techpulse-scanning-transfer-worker

@@ -43,15 +43,16 @@ from app.modules.software_management.domain.ports import storage as domain_stora
         "StorageUnavailableError",
         "StorageWriteError",
         "StorageFileNotFoundError",
-        "StorageSecurityError",
     ],
 )
 def test_adapter_raises_the_domain_exception_classes(name: str) -> None:
-    # StorageReadError is deliberately absent: the S3 adapter never raises it
-    # (a failed get_object surfaces as not-found, unavailable, or write, per
-    # its error translation), so there is no identity to pin. The handler
-    # mapping below still covers it, because a read failure reaching the
-    # registry from any other adapter must still map to its own status.
+    # StorageReadError and StorageSecurityError are deliberately absent: the
+    # S3 adapter never raises them (a failed get_object surfaces as
+    # not-found, unavailable, or write per its error translation, and an
+    # unaddressable key is refused by the signer before storage is consulted),
+    # so there is no identity to pin. The handler mapping below still covers
+    # both, because the port's contract is that *any* adapter raising them
+    # maps to the registry's statuses.
     assert getattr(s3_storage, name) is getattr(domain_storage, name)
 
 

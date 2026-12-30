@@ -11,6 +11,49 @@ from app.infrastructure.database.models.scan_job import ScanJobModel
 from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState, ScanVerdict
 
 
+def _aware(value: datetime) -> datetime:
+    """Normalize a datetime read back from the database to UTC.
+
+    ``DateTime(timezone=True)`` is real on PostgreSQL, but SQLite stores
+    datetimes without their offset and returns them naive; a lease comparison
+    must not depend on which driver answered. Values written here are UTC, so
+    a naive value read back *is* UTC.
+    """
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+#: The ScanJob fields the repository persists, in one place so the entity
+#: copy and the fenced UPDATE can never drift apart.
+_FENCED_FIELDS = (
+    "state",
+    "scanner_job_id",
+    "submitted_at",
+    "last_polled_at",
+    "next_poll_at",
+    "completed_at",
+    "verdict",
+    "risk_score",
+    "report_ref",
+    "report_sha256",
+    "scanner_version",
+    "rules_version",
+    "model_version",
+    "error_code",
+    "error_detail",
+    "promoted_at",
+    "updated_at",
+    "vendor",
+    "next_attempt_at",
+    "transfer_attempts",
+    "lease_owner",
+    "lease_expires_at",
+    "heartbeat_at",
+    "fencing_token",
+    "relayed_sha256",
+    "relayed_size",
+)
+
+
 class ScanJobRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -182,7 +225,11 @@ class ScanJobRepository:
         model = (await self._session.execute(stmt)).scalar_one_or_none()
         if model is None:
             return None
-        if model.lease_owner != owner or model.lease_expires_at is None or model.lease_expires_at <= now:
+        if (
+            model.lease_owner != owner
+            or model.lease_expires_at is None
+            or _aware(model.lease_expires_at) <= now
+        ):
             model.fencing_token = int(model.fencing_token or 0) + 1
         model.lease_owner = owner
         model.lease_expires_at = now + timedelta(seconds=lease_seconds)
@@ -244,18 +291,40 @@ class ScanJobRepository:
         fencing_token: int,
         now: datetime | None = None,
     ) -> bool:
-        model = await self._session.get(ScanJobModel, str(job.id))
+        """Persist a leased job's state only while the lease is still ours.
+
+        A single atomic ``UPDATE ... WHERE`` compare-and-set — the same shape
+        as ``save_artifact_transition`` and ``heartbeat`` — rather than a
+        read-check-write sequence. Two reasons it matters: the read-check-
+        write form has a window where two workers both pass the check before
+        either writes, and the Python-side comparison of ``lease_expires_at``
+        depends on the driver returning timezone-aware values, which SQLite
+        does not. In SQL, the fencing condition is evaluated by the database
+        against the row it is writing, on every backend alike.
+        """
         current_time = now or datetime.now(UTC)
-        if (
-            model is None
-            or model.lease_owner != owner
-            or model.fencing_token != fencing_token
-            or model.lease_expires_at is None
-            or model.lease_expires_at <= current_time
-        ):
+        values = {}
+        for field in _FENCED_FIELDS:
+            value = getattr(job, field)
+            values[field] = value.value if isinstance(value, StrEnum) else value
+        result = await self._session.execute(
+            update(ScanJobModel)
+            .where(
+                ScanJobModel.id == str(job.id),
+                ScanJobModel.lease_owner == owner,
+                ScanJobModel.fencing_token == fencing_token,
+                ScanJobModel.lease_expires_at > current_time,
+            )
+            .values(**values)
+        )
+        if result.rowcount != 1:
             return False
-        self._copy(job, model)
-        await self._session.flush()
+        # The UPDATE bypassed the session's copy of the row. Re-read it so a
+        # later read in this same session — the worker keeps one session for
+        # its lifetime — cannot hand back the pre-UPDATE state.
+        model = await self._session.get(ScanJobModel, str(job.id))
+        if model is not None:
+            await self._session.refresh(model)
         return True
 
     async def save(self, job: ScanJob) -> None:
@@ -313,34 +382,7 @@ class ScanJobRepository:
 
     @staticmethod
     def _copy(job: ScanJob, model: ScanJobModel) -> None:
-        for field in (
-            "state",
-            "scanner_job_id",
-            "submitted_at",
-            "last_polled_at",
-            "next_poll_at",
-            "completed_at",
-            "verdict",
-            "risk_score",
-            "report_ref",
-            "report_sha256",
-            "scanner_version",
-            "rules_version",
-            "model_version",
-            "error_code",
-            "error_detail",
-            "promoted_at",
-            "updated_at",
-            "vendor",
-            "next_attempt_at",
-            "transfer_attempts",
-            "lease_owner",
-            "lease_expires_at",
-            "heartbeat_at",
-            "fencing_token",
-            "relayed_sha256",
-            "relayed_size",
-        ):
+        for field in _FENCED_FIELDS:
             value = getattr(job, field)
             setattr(model, field, value.value if isinstance(value, StrEnum) else value)
 

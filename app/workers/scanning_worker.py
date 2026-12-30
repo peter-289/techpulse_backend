@@ -1,6 +1,30 @@
+"""The scan relay worker pools.
+
+Three arq pools, each one job at a time per process (the worker's session,
+repository and unit of work are shared for the process lifetime — see
+``app.workers.scan_context``; throughput comes from replicas):
+
+* ``scanning-transfer`` — claims a QUEUED job, leases it in PostgreSQL, and
+  relays the quarantine object to the scanner with a heartbeat and a fencing
+  token. The lease is authoritative; Redis wake-ups are advisory.
+* ``scanning-control`` — polls SCANNING jobs, finalizes completed ones through
+  the artifact lifecycle, and runs ``reconcile_scan_jobs`` on a cron: the
+  producer that rebuilds wake-ups from durable PostgreSQL rows after a Redis
+  loss or a worker restart.
+* The legacy metadata-only submit/poll pool was removed with the generation-1
+  storage work: the relay's admit-and-transfer invariant supersedes it, and
+  nothing ever enqueued to it.
+
+``SCANNER_INTEGRATION_MODE=off`` (and ``SCANNER_ALLOW_FAKE`` unset) makes
+every function here inert: the workers start, log that the relay is disabled,
+and leave the durable rows alone. Jobs accumulate in PostgreSQL and artifacts
+stay ``SCAN_PENDING`` — fail-closed, which is the safe direction.
+"""
+
 from __future__ import annotations
 
 from arq.connections import RedisSettings
+from arq.cron import cron
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -8,28 +32,13 @@ from app.core.config import settings
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
 from app.modules.scanning.domain.scan_job import ScanJobState
 from app.modules.scanning.infrastructure.metrics import record_scan_event
-
-
-async def submit_scan_job(ctx: dict, job_id: str) -> None:
-    """Submit one queued job using dependencies supplied by the worker context."""
-    repository = ctx["scan_job_repository"]
-    job = await repository.get(job_id)
-    if job is None:
-        return
-    await ctx["scan_orchestrator"].submit(job)
-
-
-async def poll_scan_job(ctx: dict, job_id: str) -> None:
-    """Poll one submitted/running job using dependencies supplied by the context."""
-    repository = ctx["scan_job_repository"]
-    job = await repository.get(job_id)
-    if job is None:
-        return
-    await ctx["scan_orchestrator"].poll(job)
+from app.workers.scan_context import on_shutdown, on_startup
 
 
 async def transfer_scan_job(ctx: dict, job_id: str) -> None:
     """Relay one claimed quarantine object; PostgreSQL lease is authoritative."""
+    if not ctx.get("relay_enabled"):
+        return
     repository = ctx["scan_job_repository"]
     owner = f"scan-transfer:{job_id}:{uuid4()}"
     job = await repository.claim(
@@ -76,6 +85,8 @@ async def transfer_scan_job(ctx: dict, job_id: str) -> None:
 
 async def control_scan_job(ctx: dict, job_id: str) -> None:
     """Poll and finalize scanner state; content never enters this pool."""
+    if not ctx.get("relay_enabled"):
+        return
     repository = ctx["scan_job_repository"]
     owner = f"scan-control:{job_id}:{uuid4()}"
     job = await repository.claim(
@@ -93,7 +104,15 @@ async def control_scan_job(ctx: dict, job_id: str) -> None:
 
 
 async def reconcile_scan_jobs(ctx: dict) -> int:
-    """Rebuild queue wake-ups from PostgreSQL after Redis loss or worker restarts."""
+    """Rebuild queue wake-ups from PostgreSQL after Redis loss or worker restarts.
+
+    This is the relay's producer: the upload path commits a durable ``ScanJob``
+    row and touches nothing in Redis, and this function — on a cron in the
+    control pool — is what turns due rows into wake-ups. A row whose lease
+    expired mid-transfer is returned to the transfer queue first.
+    """
+    if not ctx.get("relay_enabled"):
+        return 0
     repository = ctx["scan_job_repository"]
     now = datetime.now(UTC)
     recovered = await repository.recover_expired_transfers(
@@ -121,28 +140,42 @@ async def reconcile_scan_jobs(ctx: dict) -> int:
     return recovered + len(transfer_jobs) + len(control_jobs)
 
 
-class WorkerSettings:
-    functions = [submit_scan_job, poll_scan_job]
-    redis_settings: RedisSettings = REDIS_SETTINGS
-    queue_name = "scanning"
-    max_jobs = 10
-    job_timeout = 120
-    max_tries = 3
+# Reconcile cadence: arq's cron takes a set of within-minute seconds, so the
+# configured poll interval becomes the set of fire times. Clamped to the
+# 1-59 range a within-minute schedule can express; the durable rows are the
+# source of truth either way, so a misconfigured cadence costs latency, not
+# correctness.
+_CONTROL_POLL_SECONDS = max(1, min(59, int(settings.RELAY_CONTROL_POLL_SECONDS)))
 
 
 class TransferWorkerSettings:
     functions = [transfer_scan_job]
     redis_settings: RedisSettings = REDIS_SETTINGS
     queue_name = "scanning-transfer"
-    max_jobs = 10
+    # One job per process: the shared session is safe only while jobs are
+    # serial. Scale with replicas, not with max_jobs.
+    max_jobs = 1
     job_timeout = 900
     max_tries = 5
+    on_startup = on_startup
+    on_shutdown = on_shutdown
 
 
 class ControlWorkerSettings:
     functions = [control_scan_job, reconcile_scan_jobs]
     redis_settings: RedisSettings = REDIS_SETTINGS
     queue_name = "scanning-control"
-    max_jobs = 10
+    max_jobs = 1
     job_timeout = 120
     max_tries = 3
+    on_startup = on_startup
+    on_shutdown = on_shutdown
+    cron_jobs = [
+        cron(
+            reconcile_scan_jobs,
+            second=set(range(0, 60, _CONTROL_POLL_SECONDS)),
+            run_at_startup=True,
+            unique=True,
+            timeout=60,
+        )
+    ]

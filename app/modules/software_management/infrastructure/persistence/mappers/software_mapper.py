@@ -167,7 +167,9 @@ def _artifact_to_model(entity: Artifact) -> SoftwareArtifactModel:
         file_name=entity.filename,
         status=entity.status.name,
         quarantine_reason=entity.quarantine_reason,
-        scan_job_id=str(entity.scan_job_id) if entity.scan_job_id else None,
+        # Native UUID column: the entity's uuid.UUID binds directly; a str
+        # would fail the column type's bind processor.
+        scan_job_id=entity.scan_job_id,
         promoted_at=entity.promoted_at,
         created_at=entity.created_at,
         updated_at=entity.updated_at,

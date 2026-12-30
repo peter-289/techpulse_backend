@@ -66,30 +66,40 @@ durable `ScanJob` projections through repositories, so `/security/scans`,
 `/security/scan-reports`, and `/security/summary` now report the same states as
 the relay workers.
 
-## Remaining deployment invariant
+## Resolved: the worker composition (phase 11)
 
-The worker composition must inject `ArtifactLifecycleService` with the approved
-`ArtifactPromoter` before enabling scanner enforcement. A Safe report must
-promote the ETag-pinned quarantine object and activate the artifact in the same
-fail-closed workflow; no API route may perform that promotion.
+The invariant above — the worker composition must inject
+`ArtifactLifecycleService` with the approved `ArtifactPromoter` before scanner
+enforcement is enabled, and no API route may perform that promotion — is now
+built and verified end to end
+(`tests/integration/test_scan_relay_pipeline.py`):
 
-Concretely, three things are still missing between a committed `ScanJob` row
-and an activated artifact:
+1. **The producer exists.** `ControlWorkerSettings` runs `reconcile_scan_jobs`
+   on an arq cron (`run_at_startup`, every `RELAY_CONTROL_POLL_SECONDS`): it
+   recovers expired transfer leases and turns due `ScanJob` rows into
+   `scanning-transfer` / `scanning-control` wake-ups. The upload path still
+   commits the row and touches nothing in Redis.
+2. **The worker context exists.** `app/workers/scan_context.py` builds, per
+   worker process: the repository on a worker-owned session, the quarantine
+   store view and promoter (on the worker S3 identity when configured), the
+   scanner client, `StrictReportVerifier`, `ArtifactLifecycleService` with the
+   promoter, and the orchestrator. `on_startup` / `on_shutdown` hook them into
+   arq.
+3. **The scanner clients are constructed from settings.** `SCANNER_ALLOW_FAKE`
+   or a fake/local vendor selects `FakeScannerClient` (development only;
+   production rejects both); anything else builds `HttpScannerClient` with the
+   mTLS material the validator enforces.
+4. **Publication is wired.** The last artifact's Safe verdict publishes its
+   version in the same transaction (compare-and-set on the version row,
+   `VersionPublishedEvent` dispatched with the transition), which is what makes
+   the artifact downloadable through the existing signed-URL flow.
 
-1. No producer enqueues the first relay job. The upload path commits the
-   `ScanJob` row; nothing wakes `scanning-transfer`, and the control worker's
-   `reconcile_scan_jobs` has no trigger of its own (no arq cron, no startup
-   hook).
-2. The arq settings classes in `app/workers/scanning_worker.py` define no
-   `on_startup`, so the worker context lacks `scan_job_repository`,
-   `scan_orchestrator`, `quarantine_store` and `scanner` — every job would
-   fail with a `KeyError` the moment one arrived.
-3. `ScanOrchestrator`, `ArtifactLifecycleService`, the three `S3*` port views
-   and both scanner clients are never constructed in production code;
-   `SCANNER_INTEGRATION_MODE` and `SCANNER_ALLOW_FAKE` are validated but read
-   by nothing.
+Enablement remains fail-closed: `SCANNER_INTEGRATION_MODE=off` without
+`SCANNER_ALLOW_FAKE` starts the workers inert and artifacts stay `SCAN_PENDING`
+until an operator opts in. See ADR 0042 for the mode semantics and the serial
+pool constraint, and `docs/scan-relay/runbook.md` for operating it.
 
-Until those land, artifacts remain `SCAN_PENDING` forever and no uploaded
-artifact is downloadable — fail-closed by construction, which is the safe
-direction, but the pipeline is not end-to-end. See ADR 0041 for the storage
-side of the same boundary.
+Still open, by design: the Ed25519 signed-report verifier for production
+scanner reports (the baseline `StrictReportVerifier` checks identity, checksum,
+size and score, not signatures), and the layer-boundary debt the scanning
+module carries (ARCHITECTURE.md §3.1).

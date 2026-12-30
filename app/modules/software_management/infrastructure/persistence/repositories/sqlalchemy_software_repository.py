@@ -20,6 +20,7 @@ from app.modules.software_management.domain.exceptions import (
     SoftwareNotFoundError,
 )
 from app.modules.software_management.domain.entities.artifact import Artifact
+from app.modules.software_management.domain.entities.version import Version
 from app.modules.software_management.infrastructure.persistence.mappers.software_mapper import (
     software_to_entity,
     software_to_model,
@@ -205,7 +206,10 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
                 status=artifact.status.value,
                 quarantine_reason=artifact.quarantine_reason,
                 scan_completed_at=artifact.scan_completed_at,
-                scan_job_id=str(artifact.scan_job_id) if artifact.scan_job_id else None,
+                # The column is a native UUID (PGUUID); the entity holds a
+                # uuid.UUID, and binding a str to it fails the type's bind
+                # processor on every backend.
+                scan_job_id=artifact.scan_job_id,
                 promoted_at=artifact.promoted_at,
                 updated_at=artifact.updated_at,
             )
@@ -219,6 +223,39 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
         if result.rowcount != 1:
             raise RepositoryConflictError(
                 "Artifact changed concurrently; lifecycle transition was rejected."
+            )
+
+    async def save_version_transition(
+        self, version: Version, *, expected_status: str
+    ) -> None:
+        """Update only the version's status row and reject stale writes.
+
+        The targeted counterpart to ``save_artifact_transition``: publishing a
+        version after its last artifact is activated must not drag the rest of
+        the aggregate through a whole-object merge, and a concurrent revocation
+        has to lose the race loudly rather than be overwritten.
+        """
+        stmt = (
+            update(SoftwareVersionModel)
+            .where(
+                SoftwareVersionModel.id == str(version.id),
+                func.lower(SoftwareVersionModel.status) == expected_status.lower(),
+            )
+            .values(
+                status=version.status.value,
+                published_at=version.published_at,
+                updated_at=version.updated_at,
+            )
+        )
+        try:
+            result = await self.session.execute(stmt)
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to persist version transition."
+            ) from exc
+        if result.rowcount != 1:
+            raise RepositoryConflictError(
+                "Version changed concurrently; lifecycle transition was rejected."
             )
         
     async def save(self, software: Software) -> Software:

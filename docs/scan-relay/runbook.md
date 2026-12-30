@@ -1,5 +1,30 @@
 # Scan relay operations
 
+## Enabling the relay
+
+The relay is fail-closed by default. With `SCANNER_INTEGRATION_MODE=off` (the
+default) both worker pools start inert: scan jobs accumulate in PostgreSQL,
+artifacts stay `scan_pending`, and nothing is promoted. Check the worker logs
+at startup — an enabled pool logs `relay enabled (mode=...)`, a disabled one
+logs `relay disabled`.
+
+To run the pipeline in development, either:
+
+- point the settings at a real scanner (`SCANNER_INTEGRATION_MODE=shadow` or
+  `enforce`, `SCANNER_ENDPOINT_URL`, and the three mTLS files), or
+- opt into the deterministic fake scanner: `SCANNER_ALLOW_FAKE=true`. It is
+  refused in production by the settings validator, and it only ever returns
+  scripted reports — it cannot carry a real verdict.
+
+Both pools are one-job-at-a-time per process (`max_jobs = 1`); scale with
+replicas, never with `max_jobs` — the worker's session and repositories are
+shared for the process lifetime and are only safe while jobs are serial.
+
+The control pool's `reconcile_scan_jobs` cron is the producer: it recovers
+expired transfer leases and turns due `scan_jobs` rows into wake-ups. Redis
+loss costs wake-up latency, never correctness — the next reconcile rebuilds
+the wake-ups from PostgreSQL.
+
 ## Safety
 
 Transfer workers relay opaque bytes only. They must have quarantine read

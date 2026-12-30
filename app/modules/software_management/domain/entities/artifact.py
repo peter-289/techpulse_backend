@@ -82,8 +82,12 @@ class Artifact:
                 self.status = ArtifactStatus(str(self.status).lower())
             except ValueError as exc:
                 raise SoftwareValidationError("Invalid artifact status.") from exc
-        if not isinstance(self.sha256, str) or not _SHA256.fullmatch(self.sha256.lower()):
-            raise SoftwareValidationError("Artifact checksum must be 64 hexadecimal characters.")
+        if not isinstance(self.sha256, str) or not _SHA256.fullmatch(
+            self.sha256.lower()
+        ):
+            raise SoftwareValidationError(
+                "Artifact checksum must be 64 hexadecimal characters."
+            )
         if self.size_bytes <= 0:
             raise SoftwareValidationError(
                 "Artifact size must be positive; empty artifacts are not allowed."
@@ -175,7 +179,11 @@ class Artifact:
     ) -> None:
         if self.status is ArtifactStatus.DELETED:
             self._invalid_transition(
-                {ArtifactStatus.SCANNING, ArtifactStatus.BLOCKED_SUSPICIOUS, ArtifactStatus.REJECTED_MALICIOUS}
+                {
+                    ArtifactStatus.SCANNING,
+                    ArtifactStatus.BLOCKED_SUSPICIOUS,
+                    ArtifactStatus.REJECTED_MALICIOUS,
+                }
             )
         if not isinstance(path, ActivationPath):
             raise SoftwareValidationError("Invalid artifact activation path.")

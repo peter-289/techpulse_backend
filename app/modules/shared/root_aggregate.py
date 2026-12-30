@@ -1,25 +1,26 @@
 from __future__ import annotations
 
-from typing import List, Final
 from abc import ABC
-from app.modules.shared.events import DomainEvent
 from dataclasses import dataclass, field
+
+from app.modules.shared.events import DomainEvent
+
 
 @dataclass
 class AggregateRoot(ABC):
-    """ Base class for all aggregate roots.
-        
-        Responsibilities:
-           - Collect domain events raised by the aggregate.
-           - Expose pending events to the `UnitOfWork`.
-           - Never dispatch events.
+    """Base class for all aggregate roots.
 
-        Notes:
-           - Events are recorded as business facts occur.
-           - The `UnitOfWork` is responsible for pulling and dispatching them after a successful transaction commit.
+    Responsibilities:
+       - Collect domain events raised by the aggregate.
+       - Expose pending events to the `UnitOfWork`.
+       - Never dispatch events.
+
+    Notes:
+       - Events are recorded as business facts occur.
+       - The `UnitOfWork` is responsible for pulling and dispatching them after a successful transaction commit.
     """
 
-    _events: List[DomainEvent] = field(default_factory=list, init=False, repr=False)
+    _events: list[DomainEvent] = field(default_factory=list, init=False, repr=False)
 
     def _record_event(self, event: DomainEvent) -> None:
         """Record a new domain event."""
@@ -40,7 +41,3 @@ class AggregateRoot(ABC):
     def pending_events(self) -> tuple[DomainEvent, ...]:
         """Return a read-only snapshot of pending events."""
         return tuple(self._events)
-
-
-
-  
