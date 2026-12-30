@@ -23,15 +23,16 @@ COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
 
-# Create the two directories the application writes to, before the chown.
+# Create the directory the application writes to, before the chown.
 #
-# These are the mount points for the storage and logs named volumes. Docker
-# seeds a fresh named volume from whatever the image has at that path,
-# including ownership, so creating them here -- owned by appuser -- is what
-# makes those volumes writable. Without this the volumes come up empty and
-# root-owned, and the container dies in logging_setup.py at import time,
-# before uvicorn starts.
-RUN mkdir -p /app/storage /app/logs
+# This is the mount point for the logs named volume; artifacts live in S3-
+# compatible object storage, not on the container's filesystem. Docker seeds a
+# fresh named volume from whatever the image has at that path, including
+# ownership, so creating it here -- owned by appuser -- is what makes the
+# volume writable. Without this the volume comes up empty and root-owned, and
+# the container dies in logging_setup.py at import time, before uvicorn
+# starts.
+RUN mkdir -p /app/logs
 
 
 # Create non-root user

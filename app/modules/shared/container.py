@@ -1,11 +1,16 @@
 from dataclasses import dataclass
 
 from app.core.config import settings
-from app.infrastructure.storage.local_storage import (
+from app.infrastructure.storage.hmac_download_signer import (
     DownloadUrlSignerSettings,
     HmacDownloadUrlSigner,
-    LocalStorage,
-    StorageSettings,
+)
+from app.infrastructure.storage.s3_storage import (
+    S3ArtifactPromoter,
+    S3PublishedStore,
+    S3QuarantineStore,
+    S3Storage,
+    S3StorageConfig,
 )
 
 
@@ -36,24 +41,25 @@ mail_config = MailConfig(
     VALIDATE_CERTS=settings.SMTP_VALIDATE_CERTS,
 )
 
-# StorageSettings and DownloadUrlSignerSettings live beside the adapter they
-# configure, in app.infrastructure.storage.local_storage, so the adapter's own
+# DownloadUrlSignerSettings lives beside the adapter it configures, in
+# app.infrastructure.storage.hmac_download_signer, so the adapter's own
 # annotations resolve without importing the composition root.
-storage_settings = StorageSettings(
-    backend_url=settings.BACKEND_URL,
-    storage_root=settings.UPLOAD_ROOT,
-)
 signer_settings = DownloadUrlSignerSettings(
     backend_url=settings.BACKEND_URL,
     signing_secret=settings.SECRET_KEY,
     default_expiry_seconds=settings.URL_EXPIRY_MAX_SECONDS,
 )
 
-
-if settings.PACKAGE_STORAGE_BACKEND == "object":
-    from app.infrastructure.storage.s3_storage import S3Storage, S3StorageConfig
-
-    storage = S3Storage(S3StorageConfig.from_settings(settings))
-else:
-    storage = LocalStorage(settings=storage_settings)
+# Artifact storage is S3-compatible object storage (RustFS in development,
+# managed S3 in production), built once at import. The single adapter is
+# exposed through the three split ports the application services depend on --
+# quarantine for uploads, published for downloads, promoter for the verified
+# Safe-verdict move between them -- so no service can reach across an area
+# boundary by accident. There is deliberately no backend switch: the local
+# filesystem generation was removed, and every environment runs against an
+# S3-compatible endpoint.
+storage_backend = S3Storage(S3StorageConfig.from_settings(settings))
+quarantine_store = S3QuarantineStore(storage_backend)
+published_store = S3PublishedStore(storage_backend)
+artifact_promoter = S3ArtifactPromoter(storage_backend)
 signer = HmacDownloadUrlSigner(settings=signer_settings)

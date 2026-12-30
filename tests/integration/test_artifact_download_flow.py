@@ -10,43 +10,52 @@ on its own without anything noticing:
 * nothing followed a redirect and checked it arrived.
 
 So this file follows redirects for real. It runs the actual routers, the actual
-``SoftwareService`` and ``DownloadService``, the actual ``HmacDownloadUrlSigner``
-and the actual ``LocalStorage``, wired together through the real dependency
-providers. Only three things are substituted: the session (minting a real token
-is not the point), Redis (the abuse guard is not the point), and the database
-(the aggregate is built directly).
+``SoftwareService`` and ``DownloadService``, the actual ``HmacDownloadUrlSigner``,
+and an in-memory implementation of the ``PublishedStore`` port, wired together
+through the real dependency providers. Only four things are substituted: the
+session (minting a real token is not the point), Redis (the abuse guard is not
+the point), the database (the aggregate is built directly), and the object
+store (no bucket is touched; the port is honoured in memory).
 
-The storage root is a ``tmp_path``, not ``/app/storage``: where artifacts live is
+The store is a port implementation, not a filesystem: where artifacts live is
 the deployment's choice, and a test that depended on it would only pass on the
-machine it was written on.
+machine it was written on. What the test pins is the flow -- authorization,
+signing, the redirect landing on a registered route, token verification, and
+streaming -- none of which belongs to any one backend.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from uuid import UUID, uuid4
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.infrastructure.storage.local_storage import (
+from app.infrastructure.storage.hmac_download_signer import (
     DownloadUrlSignerSettings,
     HmacDownloadUrlSigner,
-    LocalStorage,
-    StorageSettings,
 )
 from app.main import app
 from app.modules.security.abuse_protection import AbuseProtection
 from app.modules.security.dependencies import get_abuse_protection, get_current_user
 from app.modules.shared.dependencies import get_unit_of_work
-from app.modules.software_management.dependencies import get_signer, get_storage
+from app.modules.software_management.dependencies import (
+    get_published_store,
+    get_signer,
+)
 from app.modules.software_management.domain.ports.download_signer import (
     SIGNED_DOWNLOAD_ROUTE,
+)
+from app.modules.software_management.domain.ports.storage import (
+    PublishedStore,
+    StorageFileNotFoundError,
+    StorageSecurityError,
 )
 from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.domain.entities.software import Software
@@ -77,6 +86,43 @@ LARGE_BODY = b"%PDF-1.7\n" + bytes(range(256)) * 40_000
 # ── the published software under test ────────────────────────────────────────
 
 
+class _FakePublishedStore(PublishedStore):
+    """An in-memory ``PublishedStore`` for the serving half of the flow.
+
+    It honours the port: unknown keys are ``StorageFileNotFoundError`` (404),
+    keys under the ``refused/`` prefix are ``StorageSecurityError`` (the
+    adapter refuses an otherwise well-formed key, 403 "not addressable"), and
+    ``open`` hands back a closable handle that is never buffered whole by the
+    router.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.opened: list[str] = []
+
+    def seed(self, storage_key: str, body: bytes) -> None:
+        self.objects[storage_key] = body
+
+    def exists(self, *, storage_key: str) -> bool:
+        return storage_key in self.objects
+
+    def delete(self, *, storage_key: str) -> None:
+        self.objects.pop(storage_key, None)
+
+    def open(self, *, storage_key: str):
+        self.opened.append(storage_key)
+        if storage_key.startswith("refused/"):
+            raise StorageSecurityError("Storage key is not addressable.")
+        if storage_key not in self.objects:
+            raise StorageFileNotFoundError(
+                f"Storage key does not name a published object: {storage_key!r}"
+            )
+        return io.BytesIO(self.objects[storage_key])
+
+    def presign_download(self, *, storage_key: str, filename: str):
+        raise NotImplementedError("presigned direct downloads are not this flow")
+
+
 @dataclass(frozen=True)
 class _Fixture:
     software: Software
@@ -85,14 +131,15 @@ class _Fixture:
     storage_key: str
     body: bytes
     path: str
+    store: _FakePublishedStore
 
 
-def _build(tmp_path: Path, *, body: bytes) -> _Fixture:
-    """A public, published software with one artifact, and that artifact on disk.
+def _build(store: _FakePublishedStore, *, body: bytes) -> _Fixture:
+    """A public, published software with one artifact, and that artifact stored.
 
     The repository is faked; the aggregate, its invariants and the key layout are
     the real ones. The storage key is built the way the upload path builds it,
-    and it is the *same* string the artifact and the file on disk both use --
+    and it is the *same* string the artifact and the stored object both use --
     three separately-generated ids drifting apart here would produce a test that
     passes for the wrong reason.
 
@@ -137,9 +184,7 @@ def _build(tmp_path: Path, *, body: bytes) -> _Fixture:
     version.add_artifact(artifact)
     software.add_version(version)
 
-    path = tmp_path / "storage" / storage_key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(body)
+    store.seed(storage_key, body)
 
     return _Fixture(
         software=software,
@@ -151,6 +196,7 @@ def _build(tmp_path: Path, *, body: bytes) -> _Fixture:
             f"/api/v1/software-management/{software.id}"
             f"/versions/1.0.0/artifacts/{artifact_id}/download"
         ),
+        store=store,
     )
 
 
@@ -184,10 +230,16 @@ class _SoftwareRepo:
 
 
 class _Uow:
-    """Just enough transaction boundary for the download path."""
+    """Just enough transaction boundary for the download path.
+
+    ``session`` exists because the real ``get_software_service`` constructs a
+    ``ScanJobRepository`` from it; the download path never touches it, and the
+    fake hands back ``None`` rather than a live session.
+    """
 
     def __init__(self, software: Software) -> None:
         self.software_repo = _SoftwareRepo(software)
+        self.session = None
 
     def read_only(self) -> "_Uow":
         return self
@@ -213,8 +265,8 @@ def body() -> bytes:
 
 
 @pytest.fixture
-def fixture(tmp_path: Path, body: bytes) -> _Fixture:
-    return _build(tmp_path, body=body)
+def fixture(body: bytes) -> _Fixture:
+    return _build(_FakePublishedStore(), body=body)
 
 
 @pytest.fixture
@@ -229,28 +281,21 @@ def signer() -> HmacDownloadUrlSigner:
 
 
 @pytest.fixture
-def overrides(fixture: _Fixture, tmp_path: Path, signer: HmacDownloadUrlSigner) -> dict:
-    """Swap the three things this flow does not exercise: the session, Redis and
-    the database.
+def overrides(fixture: _Fixture, signer: HmacDownloadUrlSigner) -> dict:
+    """Swap the things this flow does not exercise: the session, Redis, the
+    database, and the object store itself.
 
     The leaf providers are overridden rather than ``get_download_service`` /
     ``get_software_service``, so the real providers still run and construct the
     services and a change to their wiring fails here instead of passing.
     """
-    storage = LocalStorage(
-        settings=StorageSettings(
-            backend_url="http://testserver",
-            storage_root=str(tmp_path / "storage"),
-            signing_secret=SIGNING_SECRET,
-        )
-    )
 
     class _CurrentUser:
         user_id = fixture.software.owner_id
 
     return {
         get_unit_of_work: lambda: _Uow(fixture.software),
-        get_storage: lambda: storage,
+        get_published_store: lambda: fixture.store,
         get_signer: lambda: signer,
         # A zero-argument factory, not the class: FastAPI treats a class override
         # as a dependency callable and introspects the inherited
@@ -515,26 +560,22 @@ class TestTheServingEndpointRefuses:
         assert response.status_code == 403, response.text
         assert b"root:" not in response.content
 
-    def test_a_key_that_resolves_outside_the_storage_root_is_refused(
-        self, client: TestClient, fixture: _Fixture, signer: HmacDownloadUrlSigner, tmp_path: Path
+    def test_an_unaddressable_key_is_refused_even_with_an_authentic_token(
+        self, client: TestClient, fixture: _Fixture, signer: HmacDownloadUrlSigner
     ) -> None:
         """A key that looks entirely well formed, carries a valid signature, and
-        still points outside the volume.
+        still names something the store will not serve.
 
         This is the case the string-level checks cannot catch: the key contains no
         ``..`` and no absolute prefix, so the signer accepts it and the token is
-        authentic. What makes it an escape is filesystem state -- a symlink -- which
-        only the adapter can see. It is refused as its own error, separate from a
-        forged token, because nothing the client did was wrong and an operator
-        needs to see that these are different events.
+        authentic. What makes it unaddressable is a fact only the store knows --
+        on the filesystem generation it was a symlink resolving outside the root;
+        on object storage it is whatever policy makes the key unreachable. It is
+        refused as its own error, separate from a forged token, because nothing
+        the client did was wrong and an operator needs to see that these are
+        different events.
         """
-        outside = tmp_path / "outside-root"
-        outside.mkdir()
-        (outside / "secret.txt").write_bytes(b"not yours")
-        key = "software/innocent/versions/1.0.0/abc/link.txt"
-        link = tmp_path / "storage" / key
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(outside / "secret.txt")
+        key = "refused/innocent/versions/1.0.0/abc/link.txt"
 
         lapsed = int(time.time()) + 900
         token = signer._sign_payload(
@@ -547,7 +588,6 @@ class TestTheServingEndpointRefuses:
 
         assert response.status_code == 403, response.text
         assert response.json()["detail"] == "Storage key is not addressable."
-        assert b"not yours" not in response.content
 
     def test_a_signed_but_absent_artifact_is_a_404(
         self, client: TestClient, signer: HmacDownloadUrlSigner

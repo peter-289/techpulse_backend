@@ -1915,3 +1915,38 @@ was looking at the wrong thing rather than because the code was right, after Pha
 The exception count was the other fabrication caught twice: the guard failed while
 it was being written, on the 28 the document claimed, and again when a later edit
 described `Clock` as it had been described rather than as it is.
+
+---
+
+## Phase 10 — Generation 1 storage removed; the split ports are the only generation
+
+ADR 0041. The audit that opened this phase found two storage generations coexisting: the single-root `Storage` protocol with `LocalStorage` (wired, but with no quarantine/published boundary) and the split `QuarantineStore` / `PublishedStore` / `ArtifactPromoter` ports over `S3Storage` (implementing the boundary, wired into nothing). The decision was to remove generation 1 entirely rather than keep it as a convenience default: a local root has no quarantine, so "local mode" would have meant "no scan boundary" in all but name.
+
+### Removed
+
+- `Storage` protocol, `LocalStorage`, `StorageSettings`, `PACKAGE_STORAGE_BACKEND`, `UPLOAD_ROOT` (and the compose volume and Dockerfile path that went with them).
+- The upload stager: `domain/ports/artifact_stager.py` (`ArtifactUpload`, `UploadLimits`, `StagingError*`, the `UploadedFile` alias), `local_artifact_stager.py`, and the dead `temp_path` branch in `SoftwareService._process_artifact`. `ArtifactStreamUpload` moved to its own module, `domain/ports/artifact_upload.py` — it is the current path, not legacy.
+- The inline malware scanner: `domain/ports/malware_scanner.py`, `infrastructure/external_apis/scanner_service/` (`LocalHeuristicScanner`, `get_malware_scanner`), the `MALWARE_SCAN_*` settings, and their handlers. Uploads are fail-closed behind the durable `ScanJob` queue; nothing called the heuristic anyway.
+- The intermediate area-based `s3_port.py` protocol (a third storage vocabulary that no adapter imported) and the dead `scan_report_service.py` writer (the `security_scan_reports` table stays; the admin overview still counts it — moving those counts onto `ScanJob` projections is named follow-up work).
+- The duplicate `policies/software_access_policy.py` (the `domain/` copy remains as the recorded decision point; by this phase the two copies had drifted apart, so "byte-identical" was no longer true).
+- The orphaned per-package settings (`PACKAGE_UPLOAD_CHUNK_SIZE_BYTES`, `PACKAGE_USER_QUOTA_BYTES`, the four rate-limit knobs) — no code read them.
+- Test remnants of the removed `billing`/`projects` modules (four files, previously parked in `collect_ignore`) and the tests of the removed stager, filesystem adapter and scan-report writer.
+
+### Migrated
+
+- `SoftwareService` now depends on `QuarantineStore` (`quarantine_store`); `DownloadService` on `PublishedStore` (`published_store`). `PublishedStore` gained `open()` for the streaming serving route; the download flow is otherwise unchanged — authorize, HMAC-sign, 307, stream.
+- `app/modules/shared/container.py` builds one `S3Storage` adapter and its three port views as singletons; the context's providers expose `get_quarantine_store` / `get_published_store` / `get_artifact_promoter` / `get_signer`.
+- `S3QuarantineStore` implements `save_stream` and `open_stream` instead of inheriting two `...` bodies — the silent-default sweep (ADR 0013) had flagged exactly this, and it was latent: nothing had ever called them.
+- RustFS left the `dev` profile and became a core compose service; the API creates the two buckets at start-up under `S3_AUTO_CREATE_BUCKETS` (refused when off, so production stays IaC-only). `boto3`/`botocore` were pinned in requirements but never installed, because the object branch had never executed; they are now a hard dependency and installed.
+
+### Fixed along the way
+
+- `SQLAlchemyUserRepository.list_users` ordered by `created_at` while its `before_id` keyset predicate pages on `id` — the two disagreed, and four tests that had never run to completion caught it. Ordered by `id` now, matching the docstring and the cursor.
+- `test_architecture_doc_matches_code.py` compared Windows backslash paths against a forward-slash tree, so both tree tests failed on every non-Linux machine; the comparison normalises now.
+- `test_compose_wiring.py` used `yaml` without importing it (PyYAML added to requirements), and its assertions had drifted past the compose file's reality.
+- The three auth/user write-path test modules had been uncollectable since the phase-7b move of `auth_service`; their imports, the new `email_queue` constructor argument, and the `verification_recovery` tests (rewritten against the `User` entity's bookkeeping methods) are repaired.
+- The Redis manager tests: the success test now skips where no Redis runs (CI has none), and the fallback test monkeypatches the fields `REDIS_URL` is computed from instead of the property itself.
+
+### State after the phase
+
+`python -m pytest` collects cleanly again (it could not at the start of the phase) and the suite is green except for four pre-existing layer-boundary failures (R2/R4/R5/R8 — the scanning and security work that landed after phase 9a, recorded in ARCHITECTURE.md section 3.1 with the refactor each one needs) and the Redis success test where no Redis is running. The scan-relay pipeline remains severed at the worker composition — no producer, no `on_startup`, no scanner/promoter construction — which is the documented invariant in `docs/scan-relay/software-download-integration.md` and the next phase's work; until it lands, uploaded artifacts stay `SCAN_PENDING` and nothing promoted is downloadable. Fail-closed, and now with one storage vocabulary instead of two.

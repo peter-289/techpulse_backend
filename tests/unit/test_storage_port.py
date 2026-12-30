@@ -1,27 +1,36 @@
-"""Guards the storage port consolidation.
+"""Guards the generation-2 storage port consolidation.
 
-``app/infrastructure/storage/local_storage.py`` used to define its own copies of
-the ``Storage`` protocol, the signer protocol and the whole
-``StorageError`` hierarchy, duplicating the ones in
-``app/modules/software_management/domain/ports/storage.py`` and
-``app/modules/software_management/domain/ports/download_signer.py``.
+The codebase used to carry two storage generations at once: a single-root
+``Storage`` protocol backed by ``LocalStorage``, and the split
+``QuarantineStore`` / ``PublishedStore`` / ``ArtifactPromoter`` ports backed by
+``S3Storage``. The first generation was removed; these tests pin the shape that
+removal left behind, so it cannot quietly grow back:
 
-That duplication was invisible until a service caught the domain exceptions
-while the adapter raised the infrastructure ones: the ``except`` clauses simply
-never fired, and a missing artifact would surface as a 500 from somewhere other
-than the error handler. These tests pin the two names to the same class, so the
-duplication cannot come back.
+1. the adapter raises the domain's exception classes by identity -- a service
+   catching the domain class must catch what the adapter actually raises;
+2. every adapter implements its port completely -- a port member left to the
+   protocol's ``...`` body returns ``None`` silently (the defect
+   ``test_ports_have_no_silent_defaults.py`` exists for);
+3. each port lists only the members its context needs;
+4. the HTTP handlers are keyed to the same exception classes the adapters
+   raise;
+5. the removed generation stays removed.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.exceptions import handlers
-from app.infrastructure.storage import local_storage
-from app.infrastructure.storage.local_storage import (
-    HmacDownloadUrlSigner,
-    LocalStorage,
+from app.infrastructure.storage import s3_storage
+from app.infrastructure.storage.hmac_download_signer import HmacDownloadUrlSigner
+from app.infrastructure.storage.s3_storage import (
+    S3ArtifactPromoter,
+    S3PublishedStore,
+    S3QuarantineStore,
+    S3Storage,
 )
 from app.modules.software_management.domain.ports import download_signer as domain_signer
 from app.modules.software_management.domain.ports import storage as domain_storage
@@ -33,22 +42,17 @@ from app.modules.software_management.domain.ports import storage as domain_stora
         "StorageError",
         "StorageUnavailableError",
         "StorageWriteError",
-        "StorageReadError",
         "StorageFileNotFoundError",
         "StorageSecurityError",
     ],
 )
 def test_adapter_raises_the_domain_exception_classes(name: str) -> None:
-    assert getattr(local_storage, name) is getattr(domain_storage, name)
-
-
-def test_storage_protocol_has_a_single_definition() -> None:
-    assert local_storage.Storage is domain_storage.Storage
-
-
-def test_signer_contract_has_a_single_definition() -> None:
-    assert local_storage.DownloadSigner is domain_signer.DownloadSigner
-    assert local_storage.SignedDownloadUrl is domain_signer.SignedDownloadUrl
+    # StorageReadError is deliberately absent: the S3 adapter never raises it
+    # (a failed get_object surfaces as not-found, unavailable, or write, per
+    # its error translation), so there is no identity to pin. The handler
+    # mapping below still covers it, because a read failure reaching the
+    # registry from any other adapter must still map to its own status.
+    assert getattr(s3_storage, name) is getattr(domain_storage, name)
 
 
 def test_error_handlers_map_the_classes_the_adapter_raises() -> None:
@@ -57,7 +61,7 @@ def test_error_handlers_map_the_classes_the_adapter_raises() -> None:
     ``handlers.py`` translating storage failures to status codes is only
     correct while it holds the same class objects the adapter raises. Had
     ``handlers`` kept importing the adapter's private duplicates, this identity
-    would fail -- which is exactly the split that let a service's ``except
+    would fail -- which is exactly the split that once let a service's ``except
     StorageFileNotFoundError`` clause go dead.
     """
     for name in (
@@ -73,17 +77,53 @@ def test_error_handlers_map_the_classes_the_adapter_raises() -> None:
         )
 
 
-@pytest.mark.parametrize("adapter", [LocalStorage, HmacDownloadUrlSigner])
-def test_adapters_satisfy_their_ports(adapter: type) -> None:
-    port = (
-        domain_storage.Storage
-        if adapter is LocalStorage
-        else domain_signer.DownloadSigner
+@pytest.mark.parametrize(
+    ("adapter", "port"),
+    [
+        (S3QuarantineStore, domain_storage.QuarantineStore),
+        (S3PublishedStore, domain_storage.PublishedStore),
+        (S3ArtifactPromoter, domain_storage.ArtifactPromoter),
+        (HmacDownloadUrlSigner, domain_signer.DownloadSigner),
+    ],
+    ids=lambda value: getattr(value, "__name__", str(value)),
+)
+def test_adapters_satisfy_their_ports_completely(adapter: type, port: type) -> None:
+    """Every member of the port must be implemented by the adapter.
+
+    ``hasattr`` rather than ``isinstance``: these classes satisfy their ports
+    structurally, and the check that matters is that no member is missing --
+    a missing one would be answered by the protocol's ``...`` body.
+    """
+    missing = [
+        member
+        for member in port.__protocol_attrs__
+        if not hasattr(adapter, member)
+    ]
+    assert not missing, f"{adapter.__name__} does not implement {missing}"
+
+
+def test_the_storage_adapter_itself_is_usable() -> None:
+    """The concrete adapter exists and is constructible without I/O.
+
+    boto3 client creation is offline; nothing here reaches the network. If
+    this fails, every consumer of the split ports fails with it.
+    """
+    from app.infrastructure.storage.s3_storage import S3StorageConfig
+
+    config = S3StorageConfig(
+        endpoint_url="http://localhost:9000",
+        access_key_id="test",
+        secret_access_key="test",
+        bucket_quarantine="q",
+        bucket_published="p",
     )
-    assert all(hasattr(adapter, member) for member in port.__protocol_attrs__)
+    adapter = S3Storage(config)
+    assert S3QuarantineStore(adapter) is not None
+    assert S3PublishedStore(adapter) is not None
+    assert S3ArtifactPromoter(adapter) is not None
 
 
-def test_port_exposes_only_the_documented_members() -> None:
+def test_ports_expose_only_their_documented_members() -> None:
     """Guards against a port quietly growing to mirror the whole adapter.
 
     The point of a per-context port is that it lists what the context needs. A
@@ -91,13 +131,49 @@ def test_port_exposes_only_the_documented_members() -> None:
     restricting anything, and the R2 boundary it supports stops meaning
     anything.
     """
-    assert set(domain_storage.Storage.__protocol_attrs__) == {
+    assert set(domain_storage.QuarantineStore.__protocol_attrs__) == {
         "save",
-        "open",
-        "delete",
+        "save_stream",
+        "stat",
         "exists",
+        "delete",
+        "open_stream",
     }
+    assert set(domain_storage.PublishedStore.__protocol_attrs__) == {
+        "exists",
+        "delete",
+        "open",
+        "presign_download",
+    }
+    assert set(domain_storage.ArtifactPromoter.__protocol_attrs__) == {"promote"}
     assert set(domain_signer.DownloadSigner.__protocol_attrs__) == {
         "create_url",
         "verify_token",
     }
+
+
+def test_the_removed_generation_stays_removed() -> None:
+    """The generation-1 storage stack must not come back by accident.
+
+    The single-root ``Storage`` protocol, the filesystem adapter, the upload
+    stager, and the intermediate area-based ``s3_port`` were all removed when
+    generation 2 became the only generation. A resurrection would reintroduce
+    exactly the split-brain this consolidation existed to end: two ports with
+    the same job, one of them unwired.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    for gone in (
+        "app/infrastructure/storage/local_storage.py",
+        "app/infrastructure/storage/local_artifact_stager.py",
+        "app/modules/software_management/domain/ports/s3_port.py",
+        "app/modules/software_management/domain/ports/artifact_stager.py",
+        "app/modules/software_management/domain/ports/malware_scanner.py",
+    ):
+        assert not (repo_root / gone).exists(), f"{gone} is back"
+
+    assert not hasattr(domain_storage, "Storage"), (
+        "the legacy single-root Storage protocol is back in the port module"
+    )
+    assert not hasattr(domain_storage, "StorageArea"), (
+        "StorageArea is adapter-internal now; it must not re-enter the ports"
+    )

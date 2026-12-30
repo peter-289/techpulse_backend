@@ -96,23 +96,31 @@ services:
       DATABASE_URL_SYNC: ${DATABASE_URL_SYNC:?DATABASE_URL_SYNC is required}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
-      # Named volumes are seeded from the image, which creates these two
-      # directories owned by appuser. Without that the volume is root-owned and
-      # the process cannot create its log file at import time.
-      UPLOAD_ROOT: /app/storage
+      # Artifacts live in object storage, not on a volume: the API reaches
+      # rustfs over the compose network. Browsers never talk to the store
+      # directly -- downloads stream through the signed-URL serving route.
+      S3_ENDPOINT_URL: http://rustfs:9000
+      # Development convenience: create the quarantine/published buckets at
+      # startup if they are missing. Production buckets come from IaC and run
+      # with the flag off; ensure_buckets refuses when it is off.
+      S3_AUTO_CREATE_BUCKETS: "true"
+      # Named volumes are seeded from the image, which creates this directory
+      # owned by appuser. Without that the volume is root-owned and the
+      # process cannot create its log file at import time.
       LOG_DIR: /app/logs
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
     volumes:
-      # User-uploaded artifacts and log files. Without these they live in the
-      # container layer and are lost when it is replaced.
-      - api_storage:/app/storage
+      # Log files only. Artifacts live in rustfs_data, not in the API
+      # container's layer.
       - api_logs:/app/logs
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      rustfs:
+        condition: service_started
     # Let the background loops in the lifespan drain on shutdown rather than
     # being cut off at the default 10s.
     stop_grace_period: 30s
@@ -248,13 +256,15 @@ services:
    # from the root .env and is never committed; a value committed here before
    # was leaked into git history at 241f483.
 
-  # Local S3-compatible object storage for artifact lifecycle development.
-  # Production uses managed RustFS/S3 and does not enable this profile.
+  # S3-compatible object storage for the artifact lifecycle: every upload
+  # lands in quarantine and every download is served from published. This is
+  # a core service, not a dev extra -- the API cannot store artifacts without
+  # an S3-compatible endpoint. Production points S3_ENDPOINT_URL at managed
+  # RustFS/S3 and drops this service; the app sees the same port.
   rustfs:
     image: rustfs/rustfs:1.0.0-alpha.77
     container_name: techpulse-rustfs
     restart: unless-stopped
-    profiles: ["dev"]
     command: ["rustfs", "/data", "--address", ":9000", "--console-address", ":9001"]
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-techpulse}
@@ -275,6 +285,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  api_storage:
   api_logs:
   rustfs_data:

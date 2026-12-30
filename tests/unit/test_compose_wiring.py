@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_PATH = ROOT / "docker-compose.yml"
@@ -131,70 +132,57 @@ class TestWritableVolumes:
         dockerfile = DOCKERFILE_PATH.read_text()
         assert "USER appuser" in dockerfile
 
-    def test_the_upload_root_and_its_mount_are_the_same_directory(
+    def test_artifacts_live_in_object_storage_not_on_a_volume(
         self, compose: dict
     ) -> None:
-        """Where artifacts are written, and where they are mounted, must be one path.
+        """The generation-1 filesystem storage was removed; artifacts live in
+        the S3-compatible store.
 
-        These are two separate keys in the compose file, and nothing in the
-        application connects them: ``UPLOAD_ROOT`` is read by ``LocalStorage`` and
-        the ``volumes:`` entry is read by Docker. If they drift apart the
-        container still starts, still passes every health check, and writes every
-        artifact into the container layer -- where they are silently destroyed the
-        next time the image is replaced. Nothing else in the suite would notice,
-        which is why it is asserted here.
-
-        This is the invariant behind "artifacts live at the persistent path": the
-        named volume is what makes them survive, and it only helps if the process
-        is actually writing to it.
+        Two drifts would be silent if left unasserted: an ``api_storage``
+        volume creeping back onto the API service (the container would accept
+        writes nobody reads), and the API losing its endpoint override (it
+        would dial ``localhost:9000`` from inside the compose network, where
+        nothing listens).
         """
         api = compose["services"]["api"]
-        environment = api.get("environment", {})
         mounts = [
             mount
             for mount in api.get("volumes", [])
-            if isinstance(mount, str) and mount.split(":")[0] == "api_storage"
+            if isinstance(mount, str) and "storage" in mount
         ]
+        assert not mounts, f"the API still carries a storage volume: {mounts}"
 
-        assert mounts, "the api_storage volume is no longer mounted on the api service"
-        assert len(mounts) == 1, f"api_storage is mounted more than once: {mounts}"
-
-        mount_path = mounts[0].split(":")[1]
-        upload_root = environment.get("UPLOAD_ROOT")
-
-        assert upload_root == mount_path, (
-            f"UPLOAD_ROOT is {upload_root!r} but api_storage is mounted at "
-            f"{mount_path!r}; artifacts would be written outside the volume and "
-            f"lost when the container is replaced"
+        environment = api.get("environment", {})
+        assert environment.get("S3_ENDPOINT_URL") == "http://rustfs:9000", (
+            "the API must reach the object store on the compose network"
         )
 
-    def test_the_upload_root_is_where_the_adapter_actually_reads_from(self) -> None:
-        """``UPLOAD_ROOT`` is the only thing that decides the adapter's root, so
-        the setting name in compose and the one in config cannot drift apart
-        silently either."""
+    def test_the_storage_adapter_is_configured_from_settings(self) -> None:
+        """The composition root builds the S3 adapter from settings; the
+        setting names in compose, config and the container cannot drift apart
+        silently."""
         config = (ROOT / "app" / "core" / "config.py").read_text()
         container = (ROOT / "app" / "modules" / "shared" / "container.py").read_text()
 
-        assert re.search(r"^\s*UPLOAD_ROOT\s*:", config, re.MULTILINE), (
-            "UPLOAD_ROOT is no longer declared in settings"
+        assert re.search(r"^\s*S3_ENDPOINT_URL\s*:", config, re.MULTILINE), (
+            "S3_ENDPOINT_URL is no longer declared in settings"
         )
-        assert "storage_root=settings.UPLOAD_ROOT" in container, (
-            "the storage adapter is no longer rooted at settings.UPLOAD_ROOT"
+        assert "S3StorageConfig.from_settings(settings)" in container, (
+            "the storage adapter is no longer built from settings"
         )
 
-    def test_the_artifacts_volume_is_a_named_volume_not_a_host_path(
-        self, compose: dict
-    ) -> None:
-        """A bind mount would put artifacts on the host filesystem, whose
+    def test_the_object_store_is_a_named_volume(self, compose: dict) -> None:
+        """A bind mount would put artifact data on the host filesystem, whose
         ownership and lifetime are the deployer's problem rather than Docker's."""
-        assert "api_storage" in compose.get("volumes", {}), (
-            "api_storage is not declared as a named volume"
+        assert "rustfs_data" in compose.get("volumes", {}), (
+            "rustfs_data is not declared as a named volume"
         )
-        for mount in compose["services"]["api"].get("volumes", []):
-            if isinstance(mount, str) and mount.startswith("api_storage:"):
+        for mount in compose["services"]["rustfs"].get("volumes", []):
+            if isinstance(mount, str) and mount.startswith("rustfs_data:"):
                 source = mount.split(":")[0]
                 assert not source.startswith((".", "/", "~")), (
-                    f"artifacts are bind-mounted from {source!r} instead of a named volume"
+                    f"artifact storage is bind-mounted from {source!r} "
+                    "instead of a named volume"
                 )
 
 
@@ -246,7 +234,7 @@ class TestSingleRootEnvFile:
 
 
 class TestDevOnlyServices:
-    @pytest.mark.parametrize("name", ["mailhog", "pgadmin"])
+    @pytest.mark.parametrize("name", ["mailhog"])
     def test_local_dev_services_are_profile_gated(
         self, services: dict, name: str
     ) -> None:
@@ -254,15 +242,13 @@ class TestDevOnlyServices:
             f"{name} is local-dev only and must not start under `docker compose up`"
         )
 
-    def test_pgadmin_password_is_not_committed(self, raw_compose: str) -> None:
-        """A real password was committed here before, at 241f483."""
-        compose = yaml.safe_load(raw_compose)
-        password = compose["services"]["pgadmin"]["environment"][
-            "PGADMIN_DEFAULT_PASSWORD"
-        ]
-        assert "PGADMIN_PASSWORD" in password
-        assert "?" in password or ":-" in password, (
-            "PGADMIN_DEFAULT_PASSWORD must be sourced from the environment"
+    def test_the_object_store_is_not_dev_gated(self, services: dict) -> None:
+        """rustfs is where every artifact lives: it is a core service, and
+        `docker compose up` must bring it up or the API has nowhere to store."""
+        rustfs = services.get("rustfs", {})
+        assert rustfs, "the rustfs service is gone; artifacts have no home"
+        assert "dev" not in (rustfs.get("profiles") or []), (
+            "rustfs must start under `docker compose up`, not only under the dev profile"
         )
 
     def test_no_literal_credentials_anywhere_in_compose(self, raw_compose: str) -> None:

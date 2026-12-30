@@ -38,16 +38,3 @@ def _apply_defaults() -> None:
 
 
 _apply_defaults()
-
-
-# Tests left over from the removed ``billing`` and ``projects`` modules. They
-# import ``app.modules.billing`` / ``app.modules.projects``, which no longer
-# exist, so they abort collection for the whole suite. They are excluded here
-# rather than deleted so the intent is recoverable; they should either be
-# rewritten against the current modules or removed.
-collect_ignore = [
-    "unit/test_checkout_service.py",
-    "unit/test_payment_gateway_registry.py",
-    "unit/test_payment_service.py",
-    "unit/test_software_access_policy.py",
-]

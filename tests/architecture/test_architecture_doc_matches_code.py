@@ -78,7 +78,9 @@ NUMBER_WORDS = {
 #: Names the document marks as not implemented. Each must still be undefined
 #: somewhere in ``app/``; when one appears, section 8 is describing the present as
 #: the future and has to be rewritten.
-NOT_IMPLEMENTED = ("CategoryMapper", "ArtifactMapper", "S3Storage", "AzureBlobStorage",
+#: ``S3Storage`` left this list when generation 2 became the only storage
+#: generation and the adapter was wired into the composition root.
+NOT_IMPLEMENTED = ("CategoryMapper", "ArtifactMapper", "AzureBlobStorage",
                    "ClamAVScanner", "VirusTotalScanner", "HeuristicScanner")
 
 #: Test gaps section 18 records. A test appearing for one of these means the
@@ -125,7 +127,10 @@ def _actual_tree() -> set[str]:
         if "__pycache__" in path.parts or not path.is_file():
             continue
         if path.suffix in {".py", ".md"}:
-            found.add(f"{CONTEXT.name}/{path.relative_to(CONTEXT)}")
+            # as_posix() because relative_to() yields backslashes on Windows,
+            # while the documented tree is spelled with forward slashes; without
+            # this the two directions never match off Linux.
+            found.add(f"{CONTEXT.name}/{path.relative_to(CONTEXT).as_posix()}")
     return found
 
 

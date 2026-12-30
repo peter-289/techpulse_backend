@@ -23,7 +23,7 @@ from app.modules.software_management.domain.ports.download_signer import (
     TokenRejectionReason,
 )
 from app.modules.software_management.domain.ports.storage import (
-    Storage,
+    PublishedStore,
     StorageFileNotFoundError,
     StorageReadError,
     StorageSecurityError,
@@ -45,11 +45,11 @@ class DownloadService:
         *,
         uow: SoftwareManagementUnitOfWork,
         url_signer: DownloadSigner,
-        storage: Storage,
+        published_store: PublishedStore,
     ) -> None:
         self._uow = uow
         self._url_signer = url_signer
-        self._storage = storage
+        self._published = published_store
 
     async def create_download_url(
         self,
@@ -240,25 +240,29 @@ class DownloadService:
         logger.info("download_recorded software=%s version=%s", software_id, version_id)
 
     async def read_file(self, *, storage_key: str) -> BinaryIO:
-        """Open a stored artifact for streaming, through the Storage port.
+        """Open a published artifact for streaming, through the PublishedStore port.
 
         Every storage failure is translated into its own domain error rather
         than collapsed: the caller has to be able to answer 404 "no such
         artifact" separately from 403 "that key is not addressable", 503 "storage
         is down" and 500 "storage is up but the read failed".
 
+        Only the published area is reachable here: an artifact that has not
+        been promoted by a verified Safe report does not exist as far as this
+        port is concerned.
+
         raises:
-            ArtifactNotFoundError: the key is valid but no file is stored there.
+            ArtifactNotFoundError: the key is valid but no object is stored there.
             UnsafeStorageKeyError: the token was authentic but the key it is bound
                 to is not addressable (traversal, absolute path, malformed). Kept
                 distinct from a bad token: nothing about the client's link was
                 wrong, so it must not be reported or logged as a bad link.
-            ArtifactStorageUnreadableError: the file exists but could not be
+            ArtifactStorageUnreadableError: the object exists but could not be
                 opened or read.
             ExternalServiceError: storage itself is unavailable.
         """
         try:
-            return await asyncio.to_thread(self._storage.open, storage_key=storage_key)
+            return await asyncio.to_thread(self._published.open, storage_key=storage_key)
         except StorageFileNotFoundError as exc:
             raise ArtifactNotFoundError("Stored artifact not found.") from exc
         except StorageSecurityError as exc:

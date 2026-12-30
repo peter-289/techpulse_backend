@@ -45,7 +45,7 @@ from app.modules.software_management.domain.exceptions import (
     SoftwareAccessDeniedError,
     SoftwareDomainError,
 )
-from app.modules.software_management.domain.ports.artifact_stager import (
+from app.modules.software_management.domain.ports.artifact_upload import (
     ArtifactStreamUpload,
 )
 from app.modules.software_management.domain.ports.download_signer import (

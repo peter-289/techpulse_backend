@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -11,9 +12,42 @@ from app.infrastructure.email.queue_service import EmailQueueService
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
 from app.infrastructure.redis.client import redis_manager
 from app.infrastructure.scripts.superuser_seeder import seed_superuser
+from app.modules.shared.container import storage_backend
 from app.modules.shared.enums import AppState
 
 logger = logging.getLogger(__name__)
+
+
+async def _ensure_artifact_buckets(
+    attempts: int = 5, delay_seconds: float = 2.0
+) -> None:
+    """Create the quarantine and published buckets if they are missing.
+
+    Called only under ``S3_AUTO_CREATE_BUCKETS``; ``ensure_buckets`` itself
+    refuses when the flag is off, so production buckets stay an IaC concern.
+    Retried because the API can be ordered up by compose before the object
+    store is accepting requests, and the first upload would otherwise die on
+    a missing bucket.
+    """
+    last: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            await asyncio.to_thread(storage_backend.ensure_buckets)
+            logger.info("[lifespan] Artifact storage buckets ready")
+            return
+        except Exception as exc:  # noqa: BLE001 -- startup retry boundary
+            last = exc
+            logger.warning(
+                "[lifespan] Bucket bootstrap attempt %d/%d failed: %s",
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt < attempts:
+                await asyncio.sleep(delay_seconds)
+    raise RuntimeError(
+        "Artifact storage buckets could not be created."
+    ) from last
 
 
 @asynccontextmanager
@@ -41,6 +75,10 @@ async def app_lifespan(app: FastAPI):
 
         # Redis is optional; the client falls back to in-memory behavior.
         await redis_manager.connect()
+
+        # Artifact storage readiness (development only; see the guard above).
+        if settings.S3_AUTO_CREATE_BUCKETS:
+            await _ensure_artifact_buckets()
 
         # Pool creation in app lifecycle
         logger.info("[Lifespan] Connecting ARQ producer pool ...")

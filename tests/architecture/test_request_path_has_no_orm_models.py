@@ -86,13 +86,14 @@ def test_the_audit_middleware_resolves_a_principal_without_the_orm() -> None:
     assert not offenders, f"audit_middleware.py reaches the ORM directly: {offenders}"
 
 
-def test_shared_dependencies_is_only_the_three_genuinely_shared_providers() -> None:
+def test_shared_dependencies_is_only_the_genuinely_shared_providers() -> None:
     """The split, pinned.
 
     ``shared.dependencies`` used to resolve all twenty-odd providers. It is now
-    the pooled connection, the Redis client and the transaction implementation --
-    the three that have no owning context, where a per-context copy would be a
-    second connection pool behind the same database.
+    the pooled connection, the Redis client, the transaction implementation and
+    the email queue producer -- the providers that have no owning context, where
+    a per-context copy would be a second connection pool behind the same
+    database (or a second queue handle into it).
 
     Checked by parsing, so a compatibility re-export fails the test even though
     it would import cleanly: a shim here would put every moved name back within
@@ -106,7 +107,12 @@ def test_shared_dependencies_is_only_the_three_genuinely_shared_providers() -> N
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
-    assert defined == {"get_db", "get_redis", "get_unit_of_work"}, sorted(defined)
+    assert defined == {
+        "get_db",
+        "get_redis",
+        "get_unit_of_work",
+        "get_email_queue",
+    }, sorted(defined)
 
     shims = sorted(
         target

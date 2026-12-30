@@ -17,6 +17,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO, Iterator
 from urllib.parse import quote, urlparse
@@ -37,18 +38,30 @@ from app.modules.software_management.domain.ports.storage import (
     ArtifactPromoter,
     PublishedStore,
     QuarantineStore,
-    StorageArea,
     StorageError,
     StorageFileNotFoundError,
     StorageSecurityError,
     StorageUnavailableError,
     StorageWriteError,
     StoredObject,
-    Storage,
 )
 from app.modules.software_management.domain.ports.download_signer import SignedDownloadUrl
 
 logger = logging.getLogger(__name__)
+
+
+class StorageArea(StrEnum):
+    """Which bucket an operation addresses.
+
+    Adapter-internal: the split ports (``QuarantineStore`` / ``PublishedStore``)
+    already encode the area in their type, so callers of those ports never name
+    an area. It survives here because one ``S3Storage`` instance serves both
+    buckets and its lower-level operations take the area explicitly.
+    """
+
+    QUARANTINE = "quarantine"
+    PUBLISHED = "published"
+
 
 MIB = 1024 * 1024
 _MIN_PART_SIZE = 5 * MIB  # S3 minimum for every part except the last
@@ -561,9 +574,32 @@ class S3QuarantineStore(QuarantineStore):
         )
         return self.stat(storage_key=storage_key)
 
+    def save_stream(
+        self,
+        *,
+        storage_key: str,
+        source: BinaryIO,
+        max_size_bytes: int,
+    ) -> StoredObject:
+        # The underlying adapter already writes streams to quarantine only.
+        return self._storage.save_stream(
+            storage_key=storage_key,
+            source=source,
+            max_size_bytes=max_size_bytes,
+        )
+
     def stat(self, *, storage_key: str) -> StoredObject:
         return self._storage.stat(
             storage_key=storage_key, area=StorageArea.QUARANTINE
+        )
+
+    def open_stream(
+        self, *, storage_key: str, expected_etag: str | None = None
+    ):
+        # ETag-pinned reads are a quarantine-relay concern; the adapter owns
+        # the conditional GET.
+        return self._storage.open_stream(
+            storage_key=storage_key, expected_etag=expected_etag
         )
 
     def exists(self, *, storage_key: str) -> bool:
@@ -592,6 +628,11 @@ class S3PublishedStore(PublishedStore):
         self._storage.delete(
             storage_key=storage_key, area=StorageArea.PUBLISHED
         )
+
+    def open(self, *, storage_key: str) -> BinaryIO:
+        # The underlying adapter reads this area only; quarantine is not
+        # reachable from a PublishedStore handle.
+        return self._storage.open(storage_key=storage_key)
 
     def presign_download(
         self, *, storage_key: str, filename: str

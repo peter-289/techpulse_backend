@@ -37,7 +37,7 @@ from app.infrastructure.database.db_setup import Base
 from app.infrastructure.database.models.session import UserSession as SessionModel
 from app.infrastructure.database.models.user import User
 from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.modules.authentication import auth_service as auth_service_module
+from app.modules.authentication.application import auth_service as auth_service_module
 from app.modules.security.password_manager import hash_password
 from app.modules.shared.enums import RoleEnum, UserStatus
 
@@ -54,6 +54,16 @@ class _NoopAbuse:
         return None
 
     async def guard_password_reset(self, *args, **kwargs) -> None:
+        return None
+
+
+class _NoopEmailQueue:
+    """Stands in for ``EmailQueueService``: delivery is not the point here."""
+
+    async def enqueue_verification_email(self, *args, **kwargs) -> None:
+        return None
+
+    async def enqueue_password_reset_email(self, *args, **kwargs) -> None:
         return None
 
 
@@ -129,7 +139,9 @@ async def _read_sessions_for(db, user_id: str) -> list[SessionModel]:
 
 def _service(session) -> auth_service_module.AuthService:
     return auth_service_module.AuthService(
-        uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+        uow=UnitOfWork(session=session),
+        abuse_protection=_NoopAbuse(),
+        email_queue=_NoopEmailQueue(),
     )
 
 

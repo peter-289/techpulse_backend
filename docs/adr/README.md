@@ -55,6 +55,13 @@ suite rather than by convention: a port may not silently default
 | 0032 | [Keep verdicts deterministic, additive, and fail-closed](0032-scanner-verdict-scoring.md) | Proposed |
 | 0033 | [Sign reports with versioned KMS-backed keys](0033-scanner-report-signing-and-rotation.md) | Proposed |
 | 0034 | [Evaluate Kata without changing the Firecracker boundary](0034-scanner-kata-evaluation.md) | Proposed |
+| 0035 | [Separate runnerd from the privileged launcher](0035-runner-privilege-separation.md) | Proposed — Gate 1 review required |
+| 0036 | [Give the launcher a closed operation allow-list](0036-runner-launcher-operation-allowlist.md) | Proposed — Gate 1 review required |
+| 0037 | [Never mount the guest-written filesystem on the host](0037-runner-guest-filesystem-reader.md) | Proposed — Gate 1 review required |
+| 0038 | [Isolate each VM behind a sinkhole-only network namespace](0038-runner-per-vm-network-isolation.md) | Proposed — Gate 1 review required |
+| 0039 | [Publish bounded, atomic runner evidence](0039-runner-evidence-file-contract.md) | Proposed — Gate 1 review required |
+| 0040 | [Journal jobs and recover by teardown, never VM resume](0040-runner-journal-and-crash-recovery.md) | Proposed — Gate 1 review required |
+| 0041 | [The generation-2 split storage ports are the only artifact-storage generation](0041-generation-two-split-storage-ports-are-the-only-generation.md) | Accepted |
 
 ## Template
 
@@ -98,3 +105,4 @@ breakdown, including the code for review, see `docs/REVIEW.md`.
 | 7b | `shared.dependencies` split by context; revalidation off the ORM | 0001, 0011 |
 | 8 | `admin_router` into `security`; `LogTail` port; ratchet drained | 0001, 0002, 0012 |
 | 9a | Port members may not silently default; `ARCHITECTURE.md` corrected and checked | 0001, 0004, 0013, 0014 |
+| 10 | Generation-1 storage removed; split quarantine/published/promoter ports over S3-compatible storage are the only generation | 0003, 0041 |

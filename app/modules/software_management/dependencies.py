@@ -1,17 +1,17 @@
 """Wiring for the software management context.
 
 Moved out of ``app/modules/shared/dependencies.py`` in Phase 7b. Every provider
-here is software management's to answer for: where uploads are staged, what limits
-them, who signs a download URL, and which use cases the routers depend on. The
-configuration is read from the environment *here*, at the composition root, so
-the services receive value objects and ports and cannot see ``app.core``.
+here is software management's to answer for: which storage area an operation
+addresses, who signs a download URL, and which use cases the routers depend on.
+The configuration is read from the environment *here*, at the composition root,
+so the services receive value objects and ports and cannot see ``app.core``.
 
-``app/modules/shared/container.py`` still builds the storage adapter and the
-signer, because it predates this split and both are process-wide singletons that
-``app.infrastructure.storage.local_storage`` needs to construct. Nothing here
-imports the context's own modules lazily, so no :pep:`562` ``__getattr__`` is
-needed -- see ``app/modules/software_management/__init__.py`` for the cycle that
-one exists to avoid.
+``app/modules/shared/container.py`` builds the storage adapter and the signer,
+because both are process-wide singletons shared with the scanning workers.
+Nothing here imports the context's own modules lazily, so no :pep:`562`
+``__getattr__`` is needed -- see
+``app/modules/software_management/__init__.py`` for the cycle that one exists to
+avoid.
 """
 
 from __future__ import annotations
@@ -23,7 +23,12 @@ from app.infrastructure.database.unit_of_work import UnitOfWork
 from app.infrastructure.events.logging_event_publisher import (
     LoggingDomainEventPublisher,
 )
-from app.modules.shared.container import signer, storage
+from app.modules.shared.container import (
+    artifact_promoter,
+    published_store,
+    quarantine_store,
+    signer,
+)
 from app.modules.shared.dependencies import get_unit_of_work
 from app.modules.software_management.application.services.category_service import (
     CategoryService,
@@ -40,13 +45,27 @@ from app.modules.software_management.domain.ports.download_signer import (
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
-from app.modules.software_management.domain.ports.storage import Storage
+from app.modules.software_management.domain.ports.storage import (
+    ArtifactPromoter,
+    PublishedStore,
+    QuarantineStore,
+)
 from app.modules.scanning.infrastructure.repository import ScanJobRepository
 
 
-# === GET LOCAL STORAGE ===
-def get_storage() -> Storage:
-    return storage
+# === GET QUARANTINE STORAGE (uploads land here) ===
+def get_quarantine_store() -> QuarantineStore:
+    return quarantine_store
+
+
+# === GET PUBLISHED STORAGE (downloads are served from here) ===
+def get_published_store() -> PublishedStore:
+    return published_store
+
+
+# === GET THE ARTIFACT PROMOTER (verified Safe verdict -> published) ===
+def get_artifact_promoter() -> ArtifactPromoter:
+    return artifact_promoter
 
 
 # === GET HMAC SIGNER ===
@@ -73,15 +92,15 @@ def get_category_service(
 def get_download_service(
     signer: DownloadSigner = Depends(get_signer),
     unit_of_work: UnitOfWork = Depends(get_unit_of_work),
-    storage: Storage = Depends(get_storage),
+    published: PublishedStore = Depends(get_published_store),
 ) -> DownloadService:
-    return DownloadService(uow=unit_of_work, url_signer=signer, storage=storage)
+    return DownloadService(uow=unit_of_work, url_signer=signer, published_store=published)
 
 
 # === GET SOFTWARE SERVICE ===
 def get_software_service(
     download_service: DownloadService = Depends(get_download_service),
-    storage: Storage = Depends(get_storage),
+    quarantine: QuarantineStore = Depends(get_quarantine_store),
     unit_of_work: UnitOfWork = Depends(get_unit_of_work),
     category_service: CategoryService = Depends(get_category_service),
     event_publisher: DomainEventPublisher = Depends(get_event_publisher),
@@ -89,7 +108,7 @@ def get_software_service(
     scan_job_repository = ScanJobRepository(unit_of_work.session)
     return SoftwareService(
         download_service=download_service,
-        storage=storage,
+        quarantine_store=quarantine,
         unit_of_work=unit_of_work,
         category_service=category_service,
         event_publisher=event_publisher,

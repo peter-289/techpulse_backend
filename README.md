@@ -16,31 +16,35 @@ app/
   modules/               # Feature modules
     analytics/
     authentication/
-    billing/
-    projects/
+    designs/
     resource/
+    scanning/
     security/
     software_management/
     shared/
     user/
+  workers/               # arq background workers (email, scan relay)
   main.py                # FastAPI app entrypoint
 
 alembic/                 # Database migrations
 tests/                   # Unit and integration tests
-logs/                    # Runtime logs
-reports/                 # Generated reports
-storage/                 # Local upload storage
+logs/                    # Runtime logs (LOG_DIR)
 ```
+
+Artifact bytes do not live in the repository or on the API container: they are
+stored in S3-compatible object storage (RustFS in development via
+`docker-compose.yml`, managed S3 in production). See
+[ADR 0041](./docs/adr/0041-generation-two-split-storage-ports-are-the-only-generation.md).
 
 ## Feature Areas
 
 - Authentication and session management
 - User account and admin management
 - Support chat and AI-assisted support flows
-- Project upload and download APIs
 - Resource management APIs
-- Software/package management with upload and download flows
-- Billing domain and payment/purchase APIs
+- Software/package management: upload to quarantine, signed-URL downloads from
+  the published area, lifecycle states driven by scan verdicts
+- Scan relay: durable scan jobs, quarantine streaming, verified promotion
 - Analytics event ingestion
 - Security, audit logging, and abuse protection
 
@@ -56,27 +60,27 @@ storage/                 # Local upload storage
   - SQLAlchemy database models and session setup
   - Redis client helpers
   - Email delivery helpers and templates
-  - Storage adapters
-  - Malware scanning and other external integrations
+  - Artifact storage: the S3-compatible adapter with its quarantine /
+    published / promoter port views, and the HMAC download-URL signer
   - Startup scripts such as migration helpers and superuser seeding
 - `app/modules/authentication/`
   - Login, refresh, logout, and password flows
 - `app/modules/user/`
   - User CRUD, support chat, admin routes, and user services
-- `app/modules/projects/`
-  - Project repository, schema, and router
 - `app/modules/resource/`
   - Resource repository, schema, service, and router
 - `app/modules/software_management/`
   - API routers, application services, domain entities, policies, ports, and persistence
-- `app/modules/billing/`
-  - API layer, application services, domain models, and repository adapters
+- `app/modules/scanning/`
+  - Scan-job state machine, relay orchestration, scanner clients, report verification
 - `app/modules/analytics/`
   - Analytics event API
 - `app/modules/security/`
   - Password hashing, token handling, audit middleware, and abuse protection
 - `app/modules/shared/`
   - Shared DTOs, enums, mappers, pagination, and dependency helpers
+- `app/workers/`
+  - arq workers: email delivery and the scan relay pools
 
 ## Prerequisites
 
@@ -107,7 +111,10 @@ consumes each variable. Important settings include:
 - `SMTP_*` values if email delivery is enabled
 - `REDIS_HOST`, `REDIS_PASSWORD`, and `REDIS_DB`
 - `SUPERUSER_*` values for admin seeding
-- `PAYMENT_*` and `MALWARE_SCAN_*` values if those integrations are used
+- `S3_*` values for artifact storage — required: object storage is the only
+  backend (see [ADR 0041](./docs/adr/0041-generation-two-split-storage-ports-are-the-only-generation.md));
+  `S3_AUTO_CREATE_BUCKETS=true` for development
+- `PAYMENT_*` values if that integration is used
 
 There is deliberately no `STARTUP_RUN_MIGRATIONS`: schema changes run as their
 own one-shot step, not from the application's start-up.
@@ -134,6 +141,12 @@ Start the API:
 ```powershell
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
+
+Artifact flows need an S3-compatible endpoint: with `uvicorn` alone, start one
+(`docker compose up -d rustfs` provides RustFS on port 9000) and point
+`S3_ENDPOINT_URL` at it, or the upload and download paths will report storage
+as unavailable. Under `docker compose up` the API is wired to the compose
+RustFS service automatically.
 
 Health and docs:
 

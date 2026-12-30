@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from app.infrastructure.storage.local_storage import (
+from app.infrastructure.storage.hmac_download_signer import (
     DownloadUrlSignerSettings,
     HmacDownloadUrlSigner,
 )
@@ -298,9 +298,9 @@ class TestSignatureVerification:
     def test_an_unaddressable_resource_is_refused(self, resource: str) -> None:
         """The signed endpoint is unauthenticated, so its path parameter is
         attacker-controlled on every request. Refusing it here — before the token
-        is even consulted — is what keeps the traversal check in ``LocalStorage``
-        from being the only thing standing between a request and a file outside
-        the storage root."""
+        is even consulted — is what keeps the storage adapter's own key checks
+        from being the only thing standing between a request and an object the
+        signer never meant to authorize."""
         result = _signer().verify_token(
             storage_key=resource, expires=int(time.time()) + 900, token="0" * 64, method="GET"
         )
@@ -380,7 +380,7 @@ async def test_a_signed_url_is_never_written_to_the_log() -> None:
         service = DownloadService(
             uow=_FakeUow(_FakeRepo(software)),
             url_signer=_signer(),
-            storage=object(),
+            published_store=object(),
         )
         signed = await service.create_artifact_download_url(
             software_id=software.id,

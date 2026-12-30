@@ -65,3 +65,6 @@ pycparser==3.0
 pytest==8.3.4
 pytest-asyncio==0.24.0
 httpx==0.28.1
+# test_compose_wiring.py parses docker-compose.yml with it; the import was
+# missing from the module until the suite was run outside CI's image.
+PyYAML==6.0.5

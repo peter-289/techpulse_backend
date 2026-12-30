@@ -1,13 +1,11 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
 from uuid import UUID
-import re
 
+from app.exceptions.exceptions import InvalidCurrencyError, InvalidMoneyError
 from app.modules.shared.enums import SoftwareStatus, SoftwareVisibility
 from app.modules.software_management.domain.exceptions import InvalidSemVerError
-from app.exceptions.exceptions import InvalidCurrencyError, InvalidMoneyError
-
 
 _SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
@@ -48,7 +46,7 @@ class SoftwareCard:
 class OwnedSoftwareCard:
     id: str
     name: str
-    description: Optional[str]
+    description: str | None
 
     visibility: SoftwareVisibility
     status: SoftwareStatus | None = None
@@ -80,9 +78,6 @@ class ArtifactBrowserItem:
     quarantine_reason: str | None
     created_at: datetime
     updated_at: datetime
-   
-   
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +90,9 @@ class Currency:
     def __post_init__(self) -> None:
         code = self.code.strip().upper()
         if len(code) != 3 or not code.isalpha():
-            raise InvalidCurrencyError("Currency code must contain exactly three alphabetic characters.")
+            raise InvalidCurrencyError(
+                "Currency code must contain exactly three alphabetic characters."
+            )
         if code not in self._SUPPORTED:
             raise InvalidCurrencyError(f"Unsupported currency '{code}'.")
         object.__setattr__(self, "code", code)

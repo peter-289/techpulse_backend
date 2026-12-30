@@ -50,8 +50,9 @@ software_management/
 │   ├── presenters.py               software_item(), version_item(), _category()
 │   └── routers/
 │       ├── __init__.py
-│       ├── software_router.py      17 routes, prefix /api/v1/software-management
-│       └── category_router.py      7 routes, prefix /api/v1/categories
+│       ├── software_router.py        17 routes, prefix /api/v1/software-management
+│       ├── software_admin_router.py  3 routes, prefix /api/v1/admin/software
+│       └── category_router.py        7 routes, prefix /api/v1/categories
 │
 ├── application/
 │   ├── __init__.py
@@ -61,6 +62,7 @@ software_management/
 │   └── services/
 │       ├── __init__.py
 │       ├── software_service.py
+│       ├── artifact_lifecycle_service.py
 │       ├── category_service.py
 │       ├── download_service.py
 │       ├── search_service.py
@@ -80,10 +82,9 @@ software_management/
 │   │   ├── __init__.py
 │   │   └── value_objects.py
 │   ├── ports/
-│   │   ├── artifact_stager.py
+│   │   ├── artifact_upload.py
 │   │   ├── download_signer.py
 │   │   ├── event_publisher.py
-│   │   ├── malware_scanner.py
 │   │   ├── notification_sender.py
 │   │   ├── storage.py
 │   │   ├── unit_of_work.py
@@ -107,10 +108,6 @@ software_management/
 │       ├── __init__.py
 │       └── clock.py                SystemClock
 │
-├── policies/
-│   ├── __init__.py
-│   └── software_access_policy.py   duplicate — see §14
-│
 └── schema/
     ├── __init__.py
     ├── software_schema.py
@@ -132,11 +129,14 @@ not. Three providers with no owning context (`get_db`, `get_redis`,
 `infrastructure/persistence/models/` here, and there is not meant to be: a context
 that owned its tables could not share a `Base.metadata` with another one.
 
-**The adapters for storage, signing and scanning are also shared.** They live at
-`app/infrastructure/storage/local_storage.py` (`LocalStorage` and
-`HmacDownloadUrlSigner` in one file), `app/infrastructure/storage/local_artifact_stager.py`,
-and `app/infrastructure/external_apis/scanner_service/malware_scanner.py`. Only
-`SystemClock` and the repositories are inside the context.
+**The adapters for storage and signing are shared.** They live at
+`app/infrastructure/storage/s3_storage.py` (the S3 adapter and its three
+split-port views) and
+`app/infrastructure/storage/hmac_download_signer.py`. Only `SystemClock` and the
+repositories are inside the context. The generation-1 filesystem adapter, the
+upload stager and the local heuristic malware scanner were removed when
+generation 2 became the only storage generation; the scanning clients live in
+the scanning module's own `infrastructure/`, unwired (see §8.3).
 
 **`domain/` and `infrastructure/` have no `__init__.py`.** They are importable as
 namespace packages, and every other subpackage has one. The practical consequence
@@ -170,22 +170,43 @@ api  ──▶  application  ──▶  domain  ◀──  infrastructure
   libraries (SQLAlchemy, etc.).
 
 This is not a convention here, it is a gate. `tests/architecture/layer_rules.py`
-parses the import graph of `app/` with `ast` and evaluates eight rules. All eight
-pass, and the `violations` list in `tests/architecture/ratchet.json` is empty, so
-none of them is allowlisted — an entry there would mean a rule that can be broken.
-Run it directly:
+parses the import graph of `app/` with `ast` and evaluates eight rules. The
+`violations` list in `tests/architecture/ratchet.json` is empty and must stay
+empty — an entry there would mean a rule that can be broken, and
+`test_the_ratchet_is_still_empty` fails if one appears.
+
+**The graph does not currently satisfy all eight rules, and the document says so
+rather than pretending otherwise.** Phase 9a drained the ratchet; the scanning
+relay and the security scan views landed afterwards and introduced imports the
+rules classify as violations, none of which is allowlisted. They are recorded
+here as known debt with the refactor that removes them, because a gate whose
+current output is not quoted is a gate nobody looks at:
 
 ```console
 $ python -m tests.architecture.layer_rules
 [ok]        R1: domain must not import fastapi/starlette/sqlalchemy/pydantic/redis/jose/httpx
-[ok]        R2: a module must not import another module's domain layer (use app.modules.shared)
+[HARD FAIL] R2: a module must not import another module's domain layer (use app.modules.shared)
+    (scanning -> software_management.domain.ports.storage / .exceptions;
+     software_management -> scanning.domain.scan_job; security -> software_management.domain.*)
 [ok]        R3: domain must not import infrastructure (ports belong in domain, implementations in infrastructure)
-[ok]        R4: application must not import api/schema/infrastructure
-[ok]        R5: an application service must not import an ORM model (it has no domain object)
+[HARD FAIL] R4: application must not import api/schema/infrastructure
+    (authentication's auth_service -> app.core.config and the email queue;
+     software_management -> scanning.infrastructure.repository;
+     security's scan views -> scanning.infrastructure.repository and ORM models)
+[HARD FAIL] R5: an application service must not import an ORM model (it has no domain object)
+    (security's admin_overview_service counts ORM rows directly)
 [ok]        R6: an API router must not build SQLAlchemy statements
 [ok]        R7: a module's API layer must not import another module's API layer
-[ok]        R8: an application service must not import the web framework, the ORM, or the filesystem
+[HARD FAIL] R8: an application service must not import the web framework, the ORM, or the filesystem
+    (security's admin_overview_service builds SQLAlchemy statements itself)
 ```
+
+Run it directly to see the exact import list; the summary above is deliberately
+not a copy of it. The fixes are named follow-up work: give `scanning` its own
+read port instead of reaching into `software_management`'s, move the scan-job
+queue behind a port the upload path owns, and route the admin overview counts
+through a repository instead of the ORM. Until one of those lands, the four
+rules above fail in CI and the failure list is the debt register.
 
 Three supplementary tests exist because the eight rules do not classify every
 file:
@@ -287,16 +308,16 @@ Responsible for:
 - Persistence (ORM models, repository implementations, mappers)
 - Storage backends
 - Cryptographic signing
-- Malware scanning
 - Domain event delivery
 
 **Implemented here:** `SQLAlchemySoftwareRepository`, `CategoryRepository`,
-`software_mapper.py`, `SystemClock`, `LocalStorage`, `HmacDownloadUrlSigner`,
-`LocalArtifactStager`, `LocalHeuristicScanner`, `LoggingDomainEventPublisher`.
+`software_mapper.py`, `SystemClock`, `S3Storage` (and its three split-port
+views), `HmacDownloadUrlSigner`, `LoggingDomainEventPublisher`.
 
-*(not implemented)* Storage backends other than the local filesystem; signing
-schemes other than HMAC; scanners other than the local heuristic one; any
-notification adapter. See §8.
+*(not implemented)* Storage backends other than S3-compatible object storage;
+signing schemes other than HMAC (presigned direct-from-store URLs are
+implemented in the adapter but wired into no flow — see §8.2); any scanner
+client wired into the relay (§8.3); any notification adapter. See §8.
 
 ### 3.6 Schema layer
 
@@ -464,9 +485,16 @@ context are called "Category repository" in three different roles.
 class ISoftwareRepository(Protocol):
     async def save(self, software: Software) -> None: ...
     async def get(self, software_id: UUID) -> Software | None: ...
-    async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool: ...
+    async def get_for_update(self, artifact_id: UUID) -> Software | None: ...
+    async def save_artifact_transition(self, artifact: Artifact, *, expected_status: str) -> None: ...
+    async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool: ...  # raises; see §5.4
     async def list_marketplace(self, *, limit: int = 50, offset: int = 0) -> list[SoftwareCard]: ...
+    async def list_all(self, *, limit: int = 100, offset: int = 0) -> list[Software]: ...  # raises; see §5.4
     async def list_owned(self, owner_id: UUID, *, limit: int = 50, offset: int = 0) -> tuple[list[OwnedSoftwareCard], int]: ...
+    async def summary_owned(self, owner_id: UUID) -> tuple[int, int, int, int]: ...
+    async def list_artifacts(self, *, viewer_id: UUID, limit: int = 50, software_id: UUID | None = None,
+                             version_id: UUID | None = None, artifact_id: UUID | None = None,
+                             status: str | None = None, search: str | None = None) -> list[ArtifactBrowserItem]: ...
     async def soft_delete(self, software_id: UUID) -> None: ...
     async def search_candidates(self, query: str | None = None, *, category_id: UUID | None = None,
                                 tags: list[str] | None = None, limit: int = 500) -> list[Software]: ...
@@ -583,13 +611,23 @@ matches it.
 
 ### 6.1 `SoftwareService`
 
-Constructor takes `unit_of_work`, `storage`, `malware_scanner`, `download_service`,
-`category_service` and `event_publisher` — six ports or sibling services, and no
-concrete adapter.
+Constructor takes `unit_of_work`, `quarantine_store`, `download_service`,
+`category_service`, `event_publisher`, `scan_job_repository` and
+`upload_max_size_bytes` — ports, sibling services and a value, and no concrete
+adapter. The malware-scanner parameter it used to carry is gone: scanning is
+asynchronous now (§8.3), so the upload path queues a durable `ScanJob` instead
+of calling a scanner.
 
-Coordinates: `list_visible`, `get`, `list_versions`, `upload_package`,
-`upload_version`, `update_pricing`, `require_owner`, `download_url`,
-`download_artifact_url`, `deprecate_version`, `revoke_version`, `has_purchase`.
+Coordinates: `list_visible`, `list_all`, `get`, `list_versions`, `get_version`,
+`list_artifacts`, `summary_for_user`, `upload_package`, `upload_version`,
+`update_pricing`, `require_owner`, `download_url`, `download_artifact_url`,
+`deprecate_version`, `revoke_version`, `archive_version`, `review_admin`,
+`has_purchase`.
+
+Upload commits the artifact aggregate and one durable `ScanJob` per artifact in
+a single unit of work (§10); publication is never performed by the upload path.
+`ArtifactLifecycleService` (§6.5) owns every artifact state transition after
+that.
 
 **It does not orchestrate visibility, archive, restore, delete or publish.** The
 aggregate has `change_visibility`, `archive`, `restore` and `mark_deleted`, and no
@@ -612,15 +650,15 @@ only service in the context that does.
 
 ### 6.3 `DownloadService`
 
-Takes a unit of work, a `DownloadSigner` and a `Storage`.
+Takes a unit of work, a `DownloadSigner` and a `PublishedStore`.
 
 | Method | Role |
 |---|---|
 | `create_download_url(*, software_id, version_number, user_id)` | Loads the software, resolves the version, requires it to be downloadable and to carry exactly one artifact, authorizes, signs, then records the download. |
-| `create_artifact_download_url(*, artifact, user_id=None)` | Signs a URL for a specific artifact. Performs no authorization of its own. |
+| `create_artifact_download_url(*, software_id, version_number, artifact_id, user_id)` | Authorizes a single-artifact download and signs it. Takes identifiers rather than a resolved `Artifact` so the authorization cannot be skipped by handing it an entity; it re-reads the aggregate and enforces the same rules as `create_download_url` rather than trusting the caller's copy. |
 | `verify_token(*, storage_key, expires, token, method)` | Delegates to the signer and translates its verdict into a domain error: `ExpiredDownloadTokenError` (410) when the signature is authentic but lapsed, `InvalidDownloadTokenError` (403) for anything else. Performs **no** authorization — this endpoint has no session, so the token is the credential. |
 | `record_download(*, software_id, version_id=None)` | Opens a write transaction, increments the software's and the version's counters, saves. |
-| `read_file(*, storage_key)` | **This is where the storage→domain translation in §12.4 actually happens.** It is not in the previous version of this document, which described that mapping as infrastructure's job. Returns a `BinaryIO`; the router streams it and closes it, so the body is never held in memory. |
+| `read_file(*, storage_key)` | **This is where the storage→domain translation in §12.4 actually happens.** It is not in the previous version of this document, which described that mapping as infrastructure's job. Opens through the `PublishedStore` — quarantine is not reachable from here — and returns a closable handle; the router streams it and closes it, so the body is never held in memory. |
 
 **Authorization is weaker than §6.3 of the previous document claimed.** The check
 is `not is_public() and not is_owned_by() and not has_purchase()`, so public
@@ -640,7 +678,7 @@ GET /api/v1/software-management/{software_id}/versions/{version}/artifacts/{arti
                                           │
                                           ▼
 GET /api/v1/software-management/storage/download/{storage_key:path}?expires=&token=
-    verify ── open through Storage ── stream ── close
+    verify ── open through PublishedStore ── stream ── close
 ```
 
 The first is the authorized half and it requires a session. The second serves the
@@ -654,9 +692,9 @@ defence in depth, not two rules.
 
 | | Storage key | HTTP route |
 |---|---|---|
-| Is | a logical identifier, relative to the storage root | a URL path |
-| Looks like | `software/{sid}/versions/{vid}/{aid}/file.pdf` | `/api/v1/software-management/storage/download/…` |
-| Who resolves it | `LocalStorage`, after checking it stays under the root | FastAPI, from `SIGNED_DOWNLOAD_ROUTE` |
+| Is | a logical identifier, relative to the store's root | a URL path |
+| Looks like | `software/{sid}/versions/{vid}/{aid}` | `/api/v1/software-management/storage/download/…` |
+| Who resolves it | the storage adapter, after key validation | FastAPI, from `SIGNED_DOWNLOAD_ROUTE` |
 | Reaches the client | only as the signed path tail | yes |
 
 The key is a `:path` tail, so its `/` separators stay unencoded and each segment
@@ -680,29 +718,63 @@ importing across a layer it should not — infrastructure from the API, or the A
 from infrastructure. On the port it is read inward by both, alongside
 `SIGNED_DOWNLOAD_METHODS`, which is the rest of the same contract.
 
+### 6.5 `ArtifactLifecycleService`
+
+The sole application boundary for `Artifact` state transitions. Every command —
+`mark_scanning`, `block_suspicious`, `reject_malicious`, `apply_verdict`,
+`mark_scan_failed`, `activate`, `reset_for_rescan`, `quarantine`,
+`release_quarantine`, `soft_delete` — loads the aggregate under a row lock
+(`get_for_update`), applies the entity's transition, and persists it with
+compare-and-set semantics (`save_artifact_transition`, expected status from the
+read), so two workers finishing the same scan cannot both activate an artifact.
+Transitions that repeat the current status for the same scan job are idempotent
+no-ops; everything else goes through the entity's transition rules, which refuse
+invalid states and mismatched job ids.
+
+A **safe** verdict with a promoter is the one command that touches storage: it
+promotes the ETag-pinned quarantine object through `ArtifactPromoter` *inside*
+the same transaction boundary as the activation, then records the verdict and
+activates via `ActivationPath.SAFE_VERDICT`. A promotion whose checksum or ETag
+does not match the scan is refused before anything is copied, and a crash after
+the copy but before the commit is recoverable because the promoter treats an
+already-verified published object as idempotent. No API route calls this
+service; it is the worker composition's to inject (§8.3), and until that
+composition exists nothing transitions an artifact out of `SCAN_PENDING`.
+
 ---
 
 ## 7. Port definitions
 
-Seven ports, not four.
+Seven ports, all in `domain/ports/`. The single-root `Storage` protocol and the
+`ArtifactStager`/`MalwareScanner` ports they once had company here were removed
+with generation 1; the storage surface is now split by what an operation may do
+to an object, which is the boundary the scanner design actually turns on.
 
 | Port | Contract |
 |---|---|
-| `Storage` | `save(*, storage_key, source_path: Path)`, `open(*, storage_key) -> BinaryIO`, `delete(*, storage_key)`, `exists(*, storage_key) -> bool`. **All synchronous** by design; callers use `asyncio.to_thread`. |
+| `QuarantineStore` | `save(*, storage_key, source_path: Path, sha256: str) -> StoredObject`, `save_stream(*, storage_key, source, max_size_bytes) -> StoredObject`, `stat(*, storage_key)`, `exists(*, storage_key)`, `delete(*, storage_key)`, `open_stream(*, storage_key, expected_etag=None)`. Every upload lands here; only the marketplace writes and the scanner reads. **All synchronous** by design; callers use `asyncio.to_thread`. |
+| `PublishedStore` | `exists(*, storage_key)`, `delete(*, storage_key)`, `open(*, storage_key) -> BinaryIO`, `presign_download(*, storage_key, filename) -> SignedDownloadUrl`. Downloads are served from here and from nowhere else; an object reaches this area only through `ArtifactPromoter`. |
+| `ArtifactPromoter` | `promote(*, storage_key, expected_sha256, expected_etag)`. The only operation that moves an object to publication, and the only caller is the verified Safe-verdict workflow (§6.5). |
 | `DownloadSigner` | `create_url(*, storage_key, method="GET") -> SignedDownloadUrl`, `verify_token(*, storage_key, expires, token, method="GET") -> TokenVerification`. The expiry comes from adapter settings, not the caller. `TokenVerification` carries a `valid` flag plus a `TokenRejectionReason` (missing / malformed / invalid_resource / unsupported_method / expired / signature_mismatch); a bare `bool` previously collapsed all six into one answer. The signature is checked *before* the expiry, so `expired` means the signature is authentic and has lapsed — otherwise anyone could present an unsigned token with a past expiry and be told the one answer that means "ask again". `SIGNED_DOWNLOAD_METHODS` is `{GET}` and a test asserts it against the router's declared methods, because FastAPI's `APIRoute` does not derive `HEAD` from `GET` and admitting it would mint URLs that answer 405. |
-| `MalwareScanner` | `scan_file(*, file_path: Path, filename, sha256, content_type: str \| None) -> ScanResult`. |
 | `NotificationSender` | `send(*, recipient_id, event: SoftwareDomainEvent, channels: list[str])`. Declared and unused — no implementation exists. |
 | `DomainEventPublisher` | `publish(events: Sequence[DomainEvent])`. The real outbound port for events; the previous document named `NotificationSender` for this role. |
-| `ArtifactStager` | `stage(...) -> ArtifactUpload`, `discard(upload)`. Plus `ArtifactUpload`, `UploadedFile`, `UploadLimits`, `StagingError`, `StagingTooLargeError`. |
 | `SoftwareManagementUnitOfWork` | §10.1. |
 
-`Storage` carries its own six-class exception hierarchy
+The incoming upload crosses the boundary as `ArtifactStreamUpload`
+(`domain/ports/artifact_upload.py`): an opaque request stream plus a filename
+and content type. It deliberately names no staging file — bounded reads,
+hashing, size enforcement and partial-write cleanup all belong to
+`QuarantineStore.save_stream`.
+
+The storage ports carry their own six-class exception hierarchy
 (`StorageError`, `StorageUnavailableError`, `StorageWriteError`,
 `StorageReadError`, `StorageFileNotFoundError`, `StorageSecurityError`) in
-`domain/ports/storage.py`. ADR 0003 consolidated these with an identical set that
-`local_storage.py` had been defining separately, because the split meant callers
-catching the *infrastructure* class never caught the *domain* one and a missing
-file surfaced as a 500 from an unrelated frame.
+`domain/ports/storage.py`. ADR 0003 consolidated these with an identical set
+that the generation-1 filesystem adapter had been defining separately, because
+the split meant callers catching the *infrastructure* class never caught the
+*domain* one and a missing file surfaced as a 500 from an unrelated frame. The
+S3 adapter raises the domain classes by identity, and
+`tests/unit/test_storage_port.py` pins that.
 
 `SignedDownloadUrl` is defined in `domain/ports/download_signer.py`, not in
 `domain/value_objects/`, because it is the result of a port call rather than a
@@ -731,31 +803,55 @@ functionality exists, the classes do not.
 
 | Component | Role |
 |---|---|
-| `LocalStorage` | Filesystem-backed. Synchronous. Raises the domain's storage exceptions by identity, which `test_storage_port.py` asserts. |
-| `HmacDownloadUrlSigner` | HMAC-SHA256 signed URL generation and verification. Co-located with `LocalStorage` in the same file. |
+| `S3Storage` | The only backend. Synchronous boto3 over any S3-compatible endpoint (RustFS in development, managed S3 in production); callers run it with `asyncio.to_thread`. Two buckets — quarantine and published — with multipart transfers, SHA-256 stored as object metadata, ETag-pinned conditional reads, post-write size verification, and boto errors translated into the domain's storage exceptions so no endpoint or key ever reaches an error message. |
+| `S3QuarantineStore` / `S3PublishedStore` / `S3ArtifactPromoter` | The three split-port views over one adapter. The promoter verifies the quarantine object against the scan's expected checksum and ETag before copying, verifies the copy, and only then drops the original; re-running it after a crash lands on an already-verified published object and returns. |
+| `HmacDownloadUrlSigner` | HMAC-SHA256 signed URL generation and verification, in `app/infrastructure/storage/hmac_download_signer.py`. Signs the API's serving route, not the storage backend, so it is independent of where the bytes live. |
 
-`S3Storage` is implemented for RustFS/S3-compatible storage. `AzureBlobStorage`
-and any other backend remain future work. The
-extension point is `app/modules/shared/container.py`, which builds the singleton —
-there is no backend switch in `get_storage()`, which is a two-line return.
+There is deliberately no backend switch: the generation-1 filesystem adapter and
+its `PACKAGE_STORAGE_BACKEND` selector were removed, and
+`app/modules/shared/container.py` builds the one adapter plus its three views as
+module-level singletons. Development gets RustFS from `docker-compose.yml`, with
+`S3_AUTO_CREATE_BUCKETS` letting the API create the two buckets at start-up;
+production buckets come from IaC and the flag stays off (`ensure_buckets`
+refuses when it is off).
 
-Migrating to another backend requires no change to Domain or Application. That
-claim holds: the port is four methods and the services never import the adapter.
+*(not implemented)* `AzureBlobStorage` and any other backend; presigned
+direct-from-store downloads — `presign_download` is implemented on the adapter
+and declared on `PublishedStore`, but no flow calls it: downloads stream through
+the API's signed-URL serving route instead. Wiring presigning would change URL
+semantics and needs a public-endpoint configuration decision first.
 
-### 8.3 Malware scanning
+Migrating to another S3-compatible store requires no change to Domain or
+Application. That claim holds: the services depend on the three split ports and
+never import the adapter.
+
+### 8.3 Scanning
+
+Scanning is asynchronous and fail-closed. Uploads queue a durable `ScanJob`
+(§6.1); the relay workers in `app/workers/scanning_worker.py` admit the job with
+the scanner before reading a byte, stream the quarantine object through
+`relay_quarantine` re-hashing every chunk, and hand the verified report to
+`ArtifactLifecycleService.apply_verdict` (§6.5). The local heuristic malware
+scanner that generation 1 ran inline was removed with it: there is no
+synchronous scan fallback, and an artifact whose verdict never arrives stays
+`SCAN_PENDING` — undownloadable by construction.
 
 | Component | Role |
 |---|---|
-| `LocalHeuristicScanner` | Scans a 1 MiB sample for EICAR and X5O markers. Synchronous. |
-| `get_malware_scanner()` | Reads `settings.MALWARE_SCAN_PROVIDER`; supports `"local"` and raises `RuntimeError` for anything else. |
+| `HttpScannerClient` | mTLS scanner adapter with streaming content upload, in the scanning module's `infrastructure/`. Implements the `ScannerClient` and `ScannerRelayClient` ports. |
+| `FakeScannerClient` | Deterministic double for lifecycle and crash-recovery tests; scripted reports, admission capacity, rejection. |
 
-`SoftwareService._scan_file` uses `inspect.iscoroutinefunction` to accept either a
-sync or an async scanner, and falls back to an inline no-op `ScanResult` when no
-scanner is injected. The fallback is a hard-coded value in the service, not a
-`NoOpScanner` adapter.
+**The worker composition that would inject these into the relay is not built
+yet.** No `on_startup` constructs the orchestrator, the quarantine store view,
+the promoter or a scanner client, and no producer enqueues the first relay job —
+so the queues stay empty and nothing promotes. This is the documented remaining
+invariant (`docs/scan-relay/software-download-integration.md`): the worker
+composition must inject `ArtifactLifecycleService` with the approved
+`ArtifactPromoter` before scanner enforcement is enabled, and no API route may
+perform that promotion.
 
 *(not implemented)* `ClamAVScanner`, `VirusTotalScanner`, a `HeuristicScanner` by
-that name.
+that name, and the worker composition itself.
 
 ### 8.4 Event delivery
 
@@ -779,8 +875,14 @@ There are two, by design (ADR 0011):
   the three with no owning context
 
 ```python
-def get_storage() -> Storage:
-    return storage                                    # singleton from shared/container.py
+def get_quarantine_store() -> QuarantineStore:
+    return quarantine_store                           # singleton from shared/container.py
+
+def get_published_store() -> PublishedStore:
+    return published_store                            # same adapter, other area
+
+def get_artifact_promoter() -> ArtifactPromoter:
+    return artifact_promoter                          # same adapter, promotion path
 
 def get_signer() -> DownloadSigner:
     return signer                                     # same
@@ -790,35 +892,31 @@ event_publisher = LoggingDomainEventPublisher()
 def get_event_publisher() -> DomainEventPublisher:
     return event_publisher
 
-def get_scanner() -> MalwareScanner:
-    return get_malware_scanner()
-
 def get_category_service(unit_of_work: UnitOfWork = Depends(get_unit_of_work)) -> CategoryService: ...
 
-def get_download_service(signer, unit_of_work, storage) -> DownloadService: ...
+def get_download_service(signer, unit_of_work, published) -> DownloadService: ...
 
 def get_software_service(
-        download_service, storage, malware_scanner, unit_of_work,
+        download_service, quarantine, unit_of_work,
         category_service, event_publisher) -> SoftwareService: ...
-
-upload_limits = UploadLimits(max_size_bytes=settings.PACKAGE_UPLOAD_MAX_SIZE_BYTES)
-stager = LocalArtifactStager()
-
-def get_artifact_stager() -> ArtifactStager:
-    return stager
 ```
+
+The storage singletons are built once in `app/modules/shared/container.py` —
+one `S3Storage` adapter and its three split-port views — because the scanning
+workers need the same adapter under a different identity, and two adapters would
+mean two connection pools and two signing clients behind one bucket pair.
 
 Note what the previous version of this document got wrong here, since it is the
 part most likely to be copied: it showed four `async` providers that switch on a
 `settings.backend` string and raise `ConfigurationError` on anything unsupported.
-None of those switches exists. Three of the four real providers are two-line
-returns of a module-level singleton, and `get_software_service` takes six
-dependencies rather than four, with `unit_of_work` and `malware_scanner` as the
-keyword names and no `signer` at all — the signer reaches `SoftwareService`
-indirectly, through `DownloadService`.
-
-`UploadLimits` is built here rather than read from settings by the service that
-enforces it, which is what keeps `app.core` out of the application layer (R8).
+None of those switches exists, and after the generation-1 removal there is no
+backend to switch between. The providers are two-line returns of module-level
+singletons; `get_software_service` takes five dependencies and no `signer` at
+all — the signer reaches `SoftwareService` indirectly, through
+`DownloadService`. The upload size bound
+(`settings.PACKAGE_UPLOAD_MAX_SIZE_BYTES`) is read here, at the composition
+root, and passed to `SoftwareService` as a value, which is what keeps `app.core`
+out of the application layer (R8).
 
 ### 9.2 Rules
 
@@ -951,10 +1049,10 @@ Eight of the fourteen recorded signals come from aggregate methods no service
 calls, which is the mirror of the same problem: the aggregate offers a lifecycle
 the application layer never drives.
 
-The three `MalwareScan*` events are the exception that proves the rule: the scan is
-synchronous, so there is no outstanding request to announce and no durable fact for
-a failure event. They become meaningful if scanning is made asynchronous, which is
-where Phase 3 left them.
+The former `MalwareScan*` events are gone: scanning became asynchronous and
+fail-closed (§8.3), so a scan result arrives as a verified report applied through
+`ArtifactLifecycleService`, which publishes `ArtifactStatusChangedEvent` — a real
+signal with a producer — rather than as an inbound event fed into the entity.
 
 ### 11.3 Delivery semantics
 
@@ -996,8 +1094,7 @@ the root, because all three refuse a request that carries no credentials of its
 own: `InvalidDownloadTokenError` (missing, malformed, forged, or bound to another
 resource or method), `ExpiredDownloadTokenError` (authentic but lapsed), and
 `UnsafeStorageKeyError` (the token was authentic, but the key it is bound to is
-not addressable — a symlink resolving outside the storage root, which no
-string-level check can see). The first two are separate classes because their
+not addressable by the store). The first two are separate classes because their
 remedies differ: a lapsed link is fixed by asking for a new one, a forged one is
 not, and collapsing them into one 403 told a client with a stale link that it had
 been refused access.
@@ -1008,11 +1105,14 @@ is narrow enough to be worth stating. It was previously raised *as*
 from a forged token even in the logs — and the two call for opposite responses,
 since one means a client with a broken link and the other a request probing the
 storage layout. It is reachable only when the signer accepts a key that the
-adapter then refuses, since both validate the key's syntax; the residual case is
-filesystem state, which is why the check stays in `LocalStorage._resolve_path`.
+adapter then refuses: the signer validates the key's *syntax*, the adapter
+enforces its own stricter key policy and, on the filesystem generation that this
+replaced, resolved paths that no string-level check can see (a symlink leaving
+the root). On object storage the residual case is the adapter's key policy and
+whatever makes a well-formed key unreachable.
 `ArtifactStorageUnreadableError` is *not* a denial: it is a server-side failure
 (500) whose message is deliberately generic, because the adapter's own message
-names the resolved path under `/app/storage`.
+can name the store's internal layout.
 
 Three names in `app/exceptions/exceptions.py` collide with domain names
 (`RepositoryUnavailableError`, `DuplicatePurchaseError`,
@@ -1034,9 +1134,10 @@ wrong, because it described one layer and there are two.
 
 **Layer 1 — the global registry, `app/exceptions/handlers.py`.** Every handler
 returns a `JSONResponse`, not `raise HTTPException`; the previous version showed a
-handler that re-raises. It registers 57 exception types across the whole app, not
-just this context, and maps them to ten status codes — seven of them beyond the
-400/403/404 this context produces on its own (401, 409, 410, 422, 429, 500, 503).
+handler that re-raises. It registers 57 typed exception handlers across the whole
+app, not just this context, plus a catch-all `Exception` handler, and maps them
+to ten status codes — seven of them beyond the 400/403/404 this context produces
+on its own (401, 409, 410, 422, 429, 500, 503).
 
 | Exception | Status |
 |---|---|
@@ -1047,8 +1148,7 @@ just this context, and maps them to ten status codes — seven of them beyond th
 | `SoftwareDeletedError`, `ExpiredDownloadTokenError` | 410 |
 | `InvalidSemVerError`, `ArtifactIntegrityError`, `SoftwareValidationError`, `ValidationError`, `InvalidMoneyError`, `InvalidCurrencyError` | 422 |
 | `RepositoryUnavailableError` (both the domain class and the shared-kernel one), `SoftwareRepositoryUnavailableError` (an alias of the domain class), `CategoryRepositoryUnavailableError`, `StorageUnavailableError`, `ExternalServiceError` | 503 |
-| `StorageError`, `StorageReadError`, `StorageWriteError`, `StagingError`, `ArtifactStorageUnreadableError` | 500 |
-| `StagingTooLargeError` | 400 |
+| `StorageError`, `StorageReadError`, `StorageWriteError`, `ArtifactStorageUnreadableError` | 500 |
 | `UnauthorizedError` | 401 |
 | `PermissionError` | 403 |
 | `TooManyRequestsError` | 429 |
@@ -1088,14 +1188,15 @@ does not change. Recorded in `docs/REVIEW.md`, Phase 9a.
 | `StorageSecurityError` | `UnsafeStorageKeyError` | `DownloadService.read_file` | 403 |
 | `StorageUnavailableError` | `ExternalServiceError` | `DownloadService.read_file` | 503 |
 | `StorageReadError` | `ArtifactStorageUnreadableError` | `DownloadService.read_file` | 500 |
-| `StagingTooLargeError` | (not translated) | the port raises it directly | 400 |
-| non-clean `ScanResult` | bare `SoftwareDomainError` | `SoftwareService._process_artifact` | 400 |
+| any `StorageError` on the upload path | `SoftwareDomainError("Uploaded artifact could not be stored.")` | `SoftwareService._process_artifact` | 400 via `http_error` |
 
 There is no `MalwareScanError` and no `MalwareScanPendingError` translation on the
-upload path, which is what the previous version's table claimed. A non-clean scan
-becomes `SoftwareDomainError(scan.reason or "Malware detected.")`;
-`MalwareScanPendingError` is raised by `Version.publish` instead, when a version
-with a quarantined artifact is published.
+upload path: scanning is asynchronous (§8.3), so the upload path never sees a
+scan result. `MalwareScanPendingError` is raised by `Version.publish` instead,
+when a version with a quarantined artifact is published. An oversized or
+unstoreable upload surfaces as the `SoftwareDomainError` above, because the
+storage adapter's `StorageWriteError` is caught and re-raised as a domain error
+before the router maps it.
 
 ---
 
@@ -1125,11 +1226,12 @@ the rest of this document came to be wrong.
 - `sqlalchemy_software_repository.py:69` uses an f-string in a `logger.error`
   call, which §13.1 forbids. It is the only such line in the context, and
   `category_repo.py` gets the same ten statements right.
-- `local_storage.py:401` and `:491` log the storage key, and
-  `software_service.py:209` logs it too. §13.1 gives "no storage paths" as an
-  example of what not to log; a storage key is a user-supplied filename rather
-  than a path, so it is on the right side of that line — but nobody decided
-  that, and a key is one log call away from becoming a path.
+- `software_service.py` logs the storage key on the cleanup-failure path
+  ("Failed to cleanup artifact %s"). §13.1 gives "no storage paths" as an
+  example of what not to log; a storage key is a logical identifier rather than
+  a path, so it is on the right side of that line — but nobody decided that,
+  and a key is one log call away from becoming a path. The S3 adapter logs
+  operation names and error codes, never keys.
 - `ruff` would catch the f-string and the 23 unsorted-import findings. See §18.
 
 ---
@@ -1138,8 +1240,8 @@ the rest of this document came to be wrong.
 
 | Concept | Convention | In this context |
 |---|---|---|
-| **Ports** | Interface name, no suffix | `Storage`, `DownloadSigner`, `MalwareScanner`, `NotificationSender` follow it. `DomainEventPublisher`, `ArtifactStager` and the three repository ports do not. |
-| **Implementations** | Descriptive prefix | `LocalStorage`, `LocalHeuristicScanner`, `LocalArtifactStager`, `SystemClock`, `LoggingDomainEventPublisher` follow it. |
+| **Ports** | Interface name, no suffix | `QuarantineStore`, `PublishedStore`, `ArtifactPromoter`, `DownloadSigner`, `NotificationSender` follow it. `DomainEventPublisher` and the three repository ports do not. |
+| **Implementations** | Descriptive prefix | `S3Storage`, `S3QuarantineStore`, `S3PublishedStore`, `S3ArtifactPromoter`, `HmacDownloadUrlSigner`, `SystemClock`, `LoggingDomainEventPublisher` follow it. |
 | **Repository ports** | `I`-prefix | `ISoftwareRepository`, `ICategoryRepository` follow it. `ArtifactRepository` does not. |
 | **Repository implementations** | Technology prefix | `SQLAlchemySoftwareRepository` follows it. `CategoryRepository` does not. |
 | **Services** | Noun + `Service` | All five, including `SearchService` and the `SearchAlgorithm` collaborator. |
@@ -1153,13 +1255,12 @@ Never suffix a domain entity with `Model`, `Schema`, `DTO` or `Entity`. Held
 throughout `domain/`. The ORM models use the `Model` suffix, but they are shared
 infrastructure and deliberately named after the table they map.
 
-**`SoftwareAccessPolicy` is defined twice**, byte-identical apart from a trailing
-newline: once at `domain/policies/software_access_policy.py` and once at
-`policies/software_access_policy.py`. The `domain/` copy is importable; the `policies/`
-copy is not reachable as a package member in a way that distinguishes it, and the
-only importer of it is `tests/unit/test_software_access_policy.py` — which
-`tests/conftest.py` lists in `collect_ignore`, so it does not run. The policy
-therefore has no test and no caller.
+**`SoftwareAccessPolicy` exists once**, at
+`domain/policies/software_access_policy.py`, with no caller and no test — the
+duplicate copy under a context-root `policies/` package and the ignored test
+that imported it were removed with the generation-1 cleanup, and the two copies
+had by then drifted apart enough that "byte-identical" was no longer true. It
+is kept as a recorded decision point, not as working code.
 
 Adopting it is a behaviour change, not a cleanup: `ensure_can_download` requires
 `status == PUBLISHED` where the live path uses `is_downloadable()` (which also
@@ -1174,20 +1275,29 @@ active owners may download". Recorded in `docs/REVIEW.md`, Phase 3 and Phase 9a.
 
 ### 15.1 A new storage backend
 
-1. Implement `Storage` in `app/infrastructure/storage/`.
-2. Add a branch where the adapter is built — `app/modules/shared/container.py`,
-   which currently returns a module-level `LocalStorage` singleton.
-3. No change to Domain, Application, or routers.
+1. Implement `QuarantineStore`, `PublishedStore` and `ArtifactPromoter` in
+   `app/infrastructure/storage/` (one adapter exposing three views is the
+   shape `S3Storage` sets).
+2. Build it in `app/modules/shared/container.py`, which currently constructs the
+   one `S3Storage` adapter and its three views as module-level singletons.
+3. No change to Domain, Application, or routers — they depend on the three
+   split ports, never on the adapter.
 
-### 15.2 A new malware scanner
+There is no backend-selection switch any more: generation 1's
+`PACKAGE_STORAGE_BACKEND` was removed with the filesystem adapter, and an
+environment chooses its store by pointing the S3-compatible settings at it.
 
-1. Implement `MalwareScanner` in
-   `app/infrastructure/external_apis/scanner_service/`.
-2. Add a branch to `get_malware_scanner()`, which reads
-   `settings.MALWARE_SCAN_PROVIDER` and currently accepts only `"local"`.
-3. No change to Domain or Application. `SoftwareService._scan_file` already
-   accepts a sync or an async scanner via `inspect.iscoroutinefunction`, which is
-   what makes this claim hold rather than be aspirational.
+### 15.2 A scanner client for the relay
+
+1. Implement the `ScannerClient` / `ScannerRelayClient` ports from the scanning
+   module's `domain/ports.py` — `HttpScannerClient` and `FakeScannerClient` are
+   the two existing shapes.
+2. Build it in the worker composition (§8.3): the arq settings classes need an
+   `on_startup` that supplies the orchestrator, the quarantine view, the
+   promoter and the scanner client, and something must enqueue the first relay
+   job from committed `ScanJob` rows.
+3. No change to Domain or Application: the upload path enqueues a durable job
+   and the verdict arrives through `ArtifactLifecycleService.apply_verdict`.
 
 ### 15.3 Notifications
 
@@ -1249,8 +1359,8 @@ been reached, except that the adapters for storage, signing and scanning stayed 
 the shared `app/infrastructure/` tree, which is a better answer than the one it
 proposed.
 
-The record of what was done, and why, is `docs/REVIEW.md` (phases 0–9a) and
-`docs/adr/0001`–`0014`. Summarised by phase:
+The record of what was done, and why, is `docs/REVIEW.md` (phases 0–10) and
+`docs/adr/0001` onward. Summarised by phase:
 
 | Phase | Scope |
 |---|---|
@@ -1264,6 +1374,7 @@ The record of what was done, and why, is `docs/REVIEW.md` (phases 0–9a) and
 | 7a/7b | `UserSession` aggregate; composition root split by ownership (ADR 0011); revalidation off the ORM |
 | 8 | `admin_router` moved into `security`; `LogTail` port; the ratchet drained to empty |
 | 9a | This document corrected against the code; two `search_algorithm` tests re-enabled; `has_purchase` made loud |
+| 10 | Generation-1 storage removed: the single-root `Storage` protocol, the filesystem adapter, the upload stager and the local heuristic scanner are gone; the split quarantine/published/promoter ports over S3-compatible storage are the only generation (ADR 0041) |
 
 The boundary rules, the empty ratchet, and the route-table guard are all
 referenced from §3.1 and §18.
@@ -1348,7 +1459,7 @@ five gates and three of them were not enforced by anything.
 | This document matches the code | **yes** | `test_architecture_doc_matches_code.py` (Phase 9a) |
 | **`mypy --strict`** | **no** | mypy is not installed, has no config file, is not in `requirements.txt`, and no CI job runs it. `test_ports_have_no_silent_defaults.py` and this document's guard use `# type: ignore` where a real type checker would object. |
 | **`ruff` clean** | **no** | ruff is not in `requirements.txt` and there is no `pyproject.toml`, `ruff.toml` or `setup.cfg` — it was found on a developer's machine, not configured for anyone. A bare `ruff check app/modules/software_management` reports 111 findings: 65 `B008` (`Depends()` in a default argument — the FastAPI idiom), 23 `I001` (unsorted imports), 5 `UP035`, 3 `BLE001`, 3 `RUF022`, 3 `UP006`, 2 each of `TRY401`, `UP037` and `UP045`, and one each of `F541`, `PIE790` and `PYI013`. The three `BLE001` are the blind excepts in §12.3 and §15.5's search path. |
-| **Async I/O everywhere** | **no, and not the design** | Repositories are async. `Storage` and `ArtifactStager` are synchronous by design, with `asyncio.to_thread` at the call sites, because blocking file I/O in a coroutine stalls every other in-flight request on the worker — the same defect Phase 6a found in the support-chat adapter. `LocalHeuristicScanner` is synchronous and the port declares it async, which is why `_scan_file` inspects it. |
+| **Async I/O everywhere** | **no, and not the design** | Repositories are async. `S3Storage` and the signing adapter are synchronous by design, with `asyncio.to_thread` at the call sites, because blocking I/O in a coroutine stalls every other in-flight request on the worker — the same defect Phase 6a found in the support-chat adapter. The scan relay streams the object in bounded chunks rather than materialising it, on either backend. |
 | **Test coverage of domain invariants** | **partly** | The historical Phase 9a gaps included `Category` invariants and Artifact hash verification. Artifact lifecycle/hash tests now exist in `tests/unit/test_artifact_entity.py`; repository-backed lifecycle coverage remains a separate task. |
 
 CI runs three jobs: `pytest`, the layer rules, and `alembic check` for
@@ -1362,8 +1473,10 @@ configured.
 - **Stability**: domain logic changes rarely; adapters change often.
 - **Testability**: the domain is testable with no framework, and is tested that
   way.
-- **Extensibility**: a new storage backend or scanner is an adapter and a factory
-  branch, and `SoftwareService` already tolerates both scanner shapes.
+- **Extensibility**: a new storage backend or scanner client is an adapter and a
+  composition-root branch. `SoftwareService` no longer knows about scanners at
+  all: uploads enqueue a durable job, and verdicts arrive through
+  `ArtifactLifecycleService`.
 - **Honesty**: the parts of this design that are not finished — the two
   translation layers that disagree, the events nobody dispatches, the policy nobody
   calls, the routers that build their own unit of work, the gates that are not

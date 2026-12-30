@@ -162,7 +162,7 @@ async def test_download_artifact_url_returns_a_url_not_a_coroutine() -> None:
 
 async def _artifact_url_service(software: Software) -> DownloadService:
     """A DownloadService over a fake repo holding ``software``."""
-    return DownloadService(uow=_FakeUow(_FakeRepo(software)), url_signer=_Signer(), storage=object())
+    return DownloadService(uow=_FakeUow(_FakeRepo(software)), url_signer=_Signer(), published_store=object())
 
 
 class _Signer:
@@ -268,7 +268,7 @@ async def test_artifact_downloads_are_counted() -> None:
     """
     software, artifact = _software_with_artifact(version_status=VersionStatus.PUBLISHED)
     repo = _FakeRepo(software)
-    service = DownloadService(uow=_FakeUow(repo), url_signer=_Signer(), storage=object())
+    service = DownloadService(uow=_FakeUow(repo), url_signer=_Signer(), published_store=object())
 
     before = software.versions[0].download_count
 

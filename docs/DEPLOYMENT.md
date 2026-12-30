@@ -82,16 +82,23 @@ the `dev` section is in the root file rather than a separate one.
 
 **Named volumes must be pre-created in the image.** Docker seeds a fresh named
 volume from whatever the image has at that path, *including ownership*. With
-`/app/storage` and `/app/logs` absent from the image, the volumes come up empty
-and root-owned, and a non-root process cannot write to them — the container dies
-in `logging_setup.py` at import, before uvicorn starts. The `Dockerfile` now
-`mkdir -p`s both before the `chown`, and a test asserts every mounted `/app`
-path appears in the `Dockerfile`.
+`/app/logs` absent from the image, the volume comes up empty and root-owned,
+and a non-root process cannot write to it — the container dies in
+`logging_setup.py` at import, before uvicorn starts. The `Dockerfile` `mkdir -p`s
+it before the `chown`, and a test asserts every mounted `/app` path appears in
+the `Dockerfile`.
 
-**Uploads and logs are mounted.** `api_storage:/app/storage` and
-`api_logs:/app/logs`. Without them, end-user artifacts and log files live in
-the container layer and are lost when it is replaced. The `api` service also
-points `UPLOAD_ROOT` and `LOG_DIR` at those paths.
+**Artifacts live in object storage; only logs are mounted.** The API writes no
+artifact bytes to its own filesystem: uploads land in the quarantine bucket and
+downloads are served from the published one, both in the S3-compatible store
+(RustFS in this stack, `rustfs_data` as its named volume). The `api` service
+reaches the store at `S3_ENDPOINT_URL=http://rustfs:9000` on the compose
+network, and `S3_AUTO_CREATE_BUCKETS=true` lets it create the two buckets at
+start-up — development only; production buckets come from IaC and the flag stays
+off (`ensure_buckets` refuses when it is off). Log files are the one mounted
+path, `api_logs:/app/logs`, with `LOG_DIR` pointed at it; without the mount they
+would live in the container layer and be lost when it is replaced. See
+[ADR 0041](adr/0041-generation-two-split-storage-ports-are-the-only-generation.md).
 
 ---
 

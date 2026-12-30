@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO, Protocol, runtime_checkable
 
@@ -41,13 +40,6 @@ class StorageSecurityError(StorageError):
     """Raised for malformed storage keys or path traversal attempts."""
 
 
-class StorageArea(StrEnum):
-    """Legacy adapter selector retained while callers migrate to split ports."""
-
-    QUARANTINE = "quarantine"
-    PUBLISHED = "published"
-
-
 @dataclass(frozen=True, slots=True)
 class StoredObject:
     """Metadata recorded for an object saved to quarantine."""
@@ -60,7 +52,13 @@ class StoredObject:
 
 @runtime_checkable
 class QuarantineStore(Protocol):
-    """Storage boundary for newly uploaded, not-yet-published artifacts."""
+    """Storage boundary for newly uploaded, not-yet-published artifacts.
+
+    Every upload lands here. Only the marketplace writes to it and the scanner
+    reads from it; nothing in it is ever served to a user. The object leaves
+    this area only through :class:`ArtifactPromoter`, after a verified Safe
+    scan report.
+    """
 
     def save(
         self, *, storage_key: str, source_path: Path, sha256: str
@@ -73,8 +71,11 @@ class QuarantineStore(Protocol):
         source: BinaryIO,
         max_size_bytes: int,
     ) -> StoredObject:
-        """Persist an opaque stream directly to quarantine."""
-        ...
+        """Persist an opaque stream directly to quarantine.
+
+        The adapter owns bounded reads, hashing, size enforcement, and cleanup
+        of a partial object; the caller never holds the whole artifact.
+        """
 
     def stat(self, *, storage_key: str) -> StoredObject: ...
 
@@ -86,12 +87,18 @@ class QuarantineStore(Protocol):
         self, *, storage_key: str, expected_etag: str | None = None
     ) -> AbstractContextManager[Iterable[bytes]]:
         """Read opaque bytes in bounded chunks, optionally pinned to an ETag."""
-        ...
 
 
 @runtime_checkable
 class ArtifactPromoter(Protocol):
-    """Boundary for the only operation that moves an artifact to publication."""
+    """Boundary for the only operation that moves an artifact to publication.
+
+    The promoter verifies the quarantine object against the scan's expected
+    checksum (and ETag, when the adapter provides one) before copying it to
+    the published area, verifies the copy, and only then drops the quarantine
+    original. It is called exclusively from the verified-verdict workflow; no
+    API route may perform a promotion.
+    """
 
     def promote(
         self,
@@ -104,47 +111,26 @@ class ArtifactPromoter(Protocol):
 
 @runtime_checkable
 class PublishedStore(Protocol):
-    """Read-only-for-downloads boundary over published artifacts."""
+    """Read boundary over published artifacts.
+
+    Downloads are served from here and from nowhere else: an object reaches
+    this area only through :class:`ArtifactPromoter` after a verified Safe
+    report. Writes are limited to deletion, which is how a revoked or deleted
+    artifact stops being served.
+    """
 
     def exists(self, *, storage_key: str) -> bool: ...
 
     def delete(self, *, storage_key: str) -> None: ...
 
+    def open(self, *, storage_key: str) -> BinaryIO:
+        """Open a published object for streaming download.
+
+        Returns a readable, closable handle; the caller streams it in bounded
+        chunks and closes it, so the whole object is never held in memory.
+        Quarantine is deliberately not reachable through this port.
+        """
+
     def presign_download(
         self, *, storage_key: str, filename: str
     ) -> SignedDownloadUrl: ...
-
-
-@runtime_checkable
-class Storage(Protocol):
-    """Abstract binary artifact storage.
-
-    Implementations provide persistence for software artifacts
-    regardless of the underlying storage backend.
-    """
-
-    def save(self, *, storage_key: str, source_path: Path) -> None:
-        """Persist a file."""
-        ...
-
-    def save_stream(
-        self,
-        *,
-        storage_key: str,
-        source: BinaryIO,
-        max_size_bytes: int,
-    ) -> StoredObject:
-        """Persist an opaque request stream without an application temp file."""
-        ...
-
-    def open(self, *, storage_key: str) -> BinaryIO:
-        """Open an artifact for reading."""
-        ...
-
-    def delete(self, *, storage_key: str) -> None:
-        """Delete an artifact."""
-        ...
-
-    def exists(self, *, storage_key: str) -> bool:
-        """Determine whether an artifact exists."""
-        ...

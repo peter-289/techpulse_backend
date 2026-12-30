@@ -2,16 +2,16 @@
 
 Why this file exists
 --------------------
-``auth_service`` and ``verification_recovery`` both obtain an ORM row from
-``user_repo`` and mutate it, relying on SQLAlchemy's autoflush plus the Unit of
-Work's commit to persist the change. Nothing in the suite exercised that: the
-266-test baseline drove ``AuthService`` with fake repositories, and
-``UserRepo`` was never asked to persist a mutation. A 2xx response and a vanished
-write look identical from the outside.
+``auth_service`` obtains a ``User`` entity from ``user_repo`` and mutates it,
+relying on the repository's explicit save plus the Unit of Work's commit to
+persist the change. Nothing in the suite exercised that: the 266-test baseline
+drove ``AuthService`` with fake repositories, and ``UserRepo`` was never asked
+to persist a mutation. A 2xx response and a vanished write look identical from
+the outside.
 
-That matters because Phase 6b converts ``UserRepo`` to return domain entities
-instead of live rows. With detached entities those four writes stop being tracked
-by the session and the requests still return success. These tests are the safety
+That matters because Phase 6b converted ``UserRepo`` to return domain entities
+instead of live rows. With detached entities those writes stop being tracked by
+the session and the requests still return success. These tests are the safety
 net: each one asserts the new value is visible from a **second session**, so a
 mutation that was never committed cannot pass.
 
@@ -33,7 +33,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.infrastructure.database.db_setup import Base
 from app.infrastructure.database.models.user import User
 from app.infrastructure.database.unit_of_work import UnitOfWork
-from app.modules.authentication import auth_service as auth_service_module
+from app.modules.authentication.application import auth_service as auth_service_module
+from app.modules.user.infrastructure.persistence.repository.user_repo import (
+    SQLAlchemyUserRepository,
+)
 from app.modules.security.password_manager import hash_password, verify_password
 from app.modules.security.token_manager import TokenManager
 from app.modules.shared.enums import RoleEnum, UserStatus
@@ -54,6 +57,16 @@ class _NoopAbuse:
         return None
 
     async def guard_session_refresh(self, *args, **kwargs) -> None:
+        return None
+
+
+class _NoopEmailQueue:
+    """Stands in for ``EmailQueueService``: delivery is not the point here."""
+
+    async def enqueue_verification_email(self, *args, **kwargs) -> None:
+        return None
+
+    async def enqueue_password_reset_email(self, *args, **kwargs) -> None:
         return None
 
 
@@ -124,7 +137,9 @@ async def test_rehashing_on_login_is_persisted(db) -> None:
 
     async with db() as session:
         service = auth_service_module.AuthService(
-            uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+            uow=UnitOfWork(session=session),
+            abuse_protection=_NoopAbuse(),
+            email_queue=_NoopEmailQueue(),
         )
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(auth_service_module, "verify_password", fake_verify)
@@ -147,7 +162,9 @@ async def test_a_matching_hash_is_left_alone(db) -> None:
 
     async with db() as session:
         service = auth_service_module.AuthService(
-            uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+            uow=UnitOfWork(session=session),
+            abuse_protection=_NoopAbuse(),
+            email_queue=_NoopEmailQueue(),
         )
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(auth_service_module, "verify_password", fake_verify)
@@ -175,7 +192,9 @@ async def test_verifying_an_account_is_persisted(db) -> None:
 
     async with db() as session:
         service = auth_service_module.AuthService(
-            uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+            uow=UnitOfWork(session=session),
+            abuse_protection=_NoopAbuse(),
+            email_queue=_NoopEmailQueue(),
         )
         await service.verify_user_account(token)
 
@@ -191,7 +210,9 @@ async def test_an_unknown_account_raises_and_writes_nothing(db) -> None:
 
     async with db() as session:
         service = auth_service_module.AuthService(
-            uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+            uow=UnitOfWork(session=session),
+            abuse_protection=_NoopAbuse(),
+            email_queue=_NoopEmailQueue(),
         )
         with pytest.raises(Exception):
             await service.verify_user_account(token)
@@ -219,7 +240,9 @@ async def test_a_password_reset_is_persisted(db) -> None:
 
     async with db() as session:
         service = auth_service_module.AuthService(
-            uow=UnitOfWork(session=session), abuse_protection=_NoopAbuse()
+            uow=UnitOfWork(session=session),
+            abuse_protection=_NoopAbuse(),
+            email_queue=_NoopEmailQueue(),
         )
         await service.reset_password(token, "BrandNewPassword456!", "BrandNewPassword456!")
 
@@ -233,21 +256,27 @@ async def test_a_password_reset_is_persisted(db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_marking_a_verification_email_sent_is_persisted(db, monkeypatch) -> None:
+async def test_marking_a_verification_email_sent_is_persisted(db) -> None:
     """Four fields are rewritten to record that a resend went out.
 
     The retry count is reset to 0 and a backoff deadline is cleared. If the write
     is lost the counter never advances, so the recovery loop keeps picking the
     same user forever and the account is never actually emailed.
-    """
-    from app.infrastructure.email.email_service import verification_recovery
 
+    The bookkeeping lives on the ``User`` entity now; what this pins is that the
+    entity's state survives the round trip through the table -- the mapper, the
+    column and a fresh read, not the in-memory object.
+    """
     user_id = await _seed_user(db, status=UserStatus.UNAPPROVED)
     await _set_retry_state(db, user_id, retry_count=4, last_error="boom")
 
-    monkeypatch.setattr(verification_recovery, "SessionLocal", db)
     sent_at = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
-    await verification_recovery.mark_verification_email_sent(user_id=user_id, sent_at=sent_at)
+    async with db() as session:
+        repo = SQLAlchemyUserRepository(session)
+        user = await repo.get_user_by_id(user_id)
+        user.record_verification_email_sent(sent_at)
+        await repo.save(user)
+        await session.commit()
 
     after = await _read_back(db, user_id)
     assert after.verification_email_retry_count == 0
@@ -257,50 +286,57 @@ async def test_marking_a_verification_email_sent_is_persisted(db, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_marking_a_verification_email_failed_is_persisted(db, monkeypatch) -> None:
+async def test_marking_a_verification_email_failed_is_persisted(db) -> None:
     """The retry counter and backoff deadline must survive the process.
 
     This is what stops a bouncing address from being emailed on every pass of
     the loop: without a persisted ``next_retry_at`` and count, each iteration
-    recomputes from nothing.
+    recomputes from nothing. The backoff deadline is computed by the caller
+    (the worker owns the policy and its jitter); the entity records it.
     """
-    from app.infrastructure.email.email_service import verification_recovery
-
     user_id = await _seed_user(db, status=UserStatus.UNAPPROVED)
     await _set_retry_state(db, user_id, retry_count=2, last_error="old")
 
-    monkeypatch.setattr(verification_recovery, "SessionLocal", db)
-    failed_at = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
-    await verification_recovery.mark_verification_email_failed(
-        user_id=user_id,
-        error_message="smtp refused the recipient" * 40,
-        failed_at=failed_at,
-        override_retry_count=3,
-    )
+    async with db() as session:
+        repo = SQLAlchemyUserRepository(session)
+        user = await repo.get_user_by_id(user_id)
+        user.record_verification_email_failure(
+            error_message="smtp refused the recipient" * 40,
+            next_retry_at=datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc),
+            retry_count=3,
+        )
+        await repo.save(user)
+        await session.commit()
 
     after = await _read_back(db, user_id)
     assert after.verification_email_retry_count == 3
     assert after.verification_email_last_error.startswith("smtp refused")
     assert after.verification_email_next_retry_at is not None
-    # The stored error is truncated to fit the varchar(500) column. Left
-    # untruncated it raises on flush, which would look like a lost write.
+    # The mapper truncates the error to fit the varchar(500) column; the domain
+    # stores the text whole. Left untruncated it raises on flush under
+    # Postgres, which would look like a lost write.
     assert len(after.verification_email_last_error) == 500
 
 
 @pytest.mark.asyncio
-async def test_a_verified_account_is_never_marked_for_resend(db, monkeypatch) -> None:
-    """Verified users are skipped, so the bookkeeping must not touch them."""
-    from app.infrastructure.email.email_service import verification_recovery
+async def test_a_verified_account_is_never_picked_up_for_resend(db) -> None:
+    """Verified users are skipped by the resend predicate, whatever their
+    retry state says.
 
+    The old recovery service skipped them by refusing to mark them; the guard
+    now lives in ``User.is_due_for_verification_resend``, which both the
+    worker and the repository's SQL mirror follow.
+    """
     user_id = await _seed_user(db, status=UserStatus.VERIFIED)
     await _set_retry_state(db, user_id, retry_count=5, last_error="stale")
 
-    monkeypatch.setattr(verification_recovery, "SessionLocal", db)
-    await verification_recovery.mark_verification_email_sent(user_id=user_id)
-
-    after = await _read_back(db, user_id)
-    assert after.verification_email_retry_count == 5
-    assert after.verification_email_last_error == "stale"
+    async with db() as session:
+        repo = SQLAlchemyUserRepository(session)
+        user = await repo.get_user_by_id(user_id)
+        assert user.is_verified
+        assert not user.is_due_for_verification_resend(
+            datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+        )
 
 
 async def _set_retry_state(db, user_id: str, *, retry_count: int, last_error: str) -> None:

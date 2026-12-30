@@ -178,16 +178,11 @@ class AppSettings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:5173/"
     BACKEND_URL: str = ""
 
-    # Project management
-    UPLOAD_ROOT: str = "storage"
-    PACKAGE_STORAGE_BACKEND: str = "local"
+    # Package uploads. The single remaining knob: the local-filesystem storage
+    # generation (UPLOAD_ROOT, PACKAGE_STORAGE_BACKEND) and the per-package
+    # quota/rate knobs were removed with it -- limits belong to the abuse
+    # protection layer and the storage adapter, not to orphaned settings.
     PACKAGE_UPLOAD_MAX_SIZE_BYTES: int = 5 * 1024 * 1024 * 1024
-    PACKAGE_UPLOAD_CHUNK_SIZE_BYTES: int = 1024 * 1024
-    PACKAGE_USER_QUOTA_BYTES: int = 25 * 1024 * 1024 * 1024
-    PACKAGE_UPLOAD_RATE_LIMIT: int = 30
-    PACKAGE_UPLOAD_RATE_WINDOW_SECONDS: int = 60
-    PACKAGE_DOWNLOAD_RATE_LIMIT: int = 120
-    PACKAGE_DOWNLOAD_RATE_WINDOW_SECONDS: int = 60
     # S3-compatible artifact storage. The private endpoint is used by the API;
     # the public endpoint is used only when generating browser presigned URLs.
     S3_ENDPOINT_URL: str = "http://localhost:9000"
@@ -227,10 +222,9 @@ class AppSettings(BaseSettings):
     PAYMENT_PROVIDER_SECRET_KEY: str = ""
     PAYMENT_WEBHOOK_SECRET: str = ""
 
-    # Malware scanning
-    MALWARE_SCAN_PROVIDER: str = "local"
-    MALWARE_SCAN_API_URL: str = ""
-    MALWARE_SCAN_API_KEY: str = ""
+    # Scanning. The local heuristic malware scanner was removed with the
+    # generation-1 storage path: uploads are fail-closed behind the relay
+    # scanner, whose configuration follows.
     SCANNER_INTEGRATION_MODE: str = "off"
     SCANNER_ENDPOINT_URL: str = ""
     SCANNER_MTLS_CERT_FILE: str = ""
@@ -361,21 +355,16 @@ class AppSettings(BaseSettings):
             self.LOG_FILE_PATH, str(Path(self.LOG_DIR) / "app.log")
         )
 
-        # Backend URL/ upload root & package storage backend
+        # Backend URL
         self.BACKEND_URL = (
             self.BACKEND_URL or self.BASE_URL or "http://127.0.0.1:8000"
         ).strip()
-        self.UPLOAD_ROOT = _resolve_path(self.UPLOAD_ROOT, "storage")
-        self.PACKAGE_STORAGE_BACKEND = (self.PACKAGE_STORAGE_BACKEND or "local").lower()
 
         # Payment provider
         self.PAYMENT_PROVIDER = (self.PAYMENT_PROVIDER or "manual").lower()
 
         # Mail management
         self.SMTP_HOST = _normalize_smtp_host(self.SMTP_HOST)
-
-        # Malware scan provider
-        self.MALWARE_SCAN_PROVIDER = (self.MALWARE_SCAN_PROVIDER or "local").lower()
 
         # Cookie management
         self.COOKIE_SAMESITE = (self.COOKIE_SAMESITE or "lax").lower()
@@ -399,15 +388,9 @@ class AppSettings(BaseSettings):
             or self.SECRET_KEY
         )
 
-        if self.PACKAGE_STORAGE_BACKEND not in {"local", "object"}:
-            raise RuntimeError("PACKAGE_STORAGE_BACKEND must be 'local' or 'object'.")
         if self.PAYMENT_PROVIDER not in {"manual"}:
             raise RuntimeError(
                 "PAYMENT_PROVIDER must be 'manual' until a provider adapter is configured."
-            )
-        if self.MALWARE_SCAN_PROVIDER not in {"local"}:
-            raise RuntimeError(
-                "MALWARE_SCAN_PROVIDER must be 'local' until a scanner adapter is configured."
             )
         if (
             self.SCANNER_INTEGRATION_MODE != "off"

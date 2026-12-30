@@ -108,7 +108,11 @@ class SQLAlchemyUserRepository:
         paginating the same listing cannot disagree with each other.
         """
         limit = max(1, min(int(limit), _MAX_PAGE_SIZE))
-        stmt = select(UserModel).order_by(UserModel.created_at.desc()).limit(limit)
+        # Ordered by the keyset column, not by created_at: ``before_id`` pages
+        # on ``id < before_id``, and ordering the page by a different column
+        # lets the two disagree -- a row can fall before the cursor in id but
+        # after it in created_at, and reappear on the next page.
+        stmt = select(UserModel).order_by(UserModel.id.desc()).limit(limit)
         if before_id is not None:
             stmt = stmt.where(UserModel.id < before_id)
         if search:

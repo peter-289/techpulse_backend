@@ -27,7 +27,7 @@ from app.exceptions.exceptions import UnauthorizedError
 from app.infrastructure.database.db_setup import Base
 import app.infrastructure.database.models  # noqa: F401  (registers all tables)
 from app.modules.user.domain.entities.user import User
-from app.modules.authentication import auth_service as auth_service_module
+from app.modules.authentication.application import auth_service as auth_service_module
 from app.modules.security.token_manager import (
     ACCESS_TOKEN_TYPE,
     EXPECTED_ISSUER,
@@ -44,6 +44,16 @@ def tokens() -> TokenManager:
             return True
 
     return TokenManager(abuse_protection=_NoopAbuse())
+
+
+class _NoopEmailQueue:
+    """Stands in for ``EmailQueueService``: delivery is not the point here."""
+
+    async def enqueue_verification_email(self, *args, **kwargs) -> None:
+        return None
+
+    async def enqueue_password_reset_email(self, *args, **kwargs) -> None:
+        return None
 
 
 # --- user enumeration -----------------------------------------------------
@@ -133,13 +143,17 @@ async def test_login_timing_is_independent_of_account_existence() -> None:
         calls.append(stored_hash)
         return stored_hash
 
-    service = auth_service_module.AuthService(uow=_Uow(known), abuse_protection=_Abuse())
+    service = auth_service_module.AuthService(
+        uow=_Uow(known), abuse_protection=_Abuse(), email_queue=_NoopEmailQueue()
+    )
 
     with patch.object(auth_service_module, "verify_password", fake_verify):
         await service._authenticate("known", "whatever")
     assert len(calls) == 1
 
-    service_missing = auth_service_module.AuthService(uow=_Uow(None), abuse_protection=_Abuse())
+    service_missing = auth_service_module.AuthService(
+        uow=_Uow(None), abuse_protection=_Abuse(), email_queue=_NoopEmailQueue()
+    )
     calls.clear()
     with patch.object(auth_service_module, "verify_password", fake_verify):
         with pytest.raises(UnauthorizedError):

@@ -1,10 +1,10 @@
 """How a storage failure becomes an HTTP answer.
 
-``DownloadService.read_file`` is the boundary between the ``Storage`` port and the
-domain, and it has to keep four failures apart rather than collapsing them into
-one: they have different causes, different owners, and different remedies. If
-this table loses a row, the endpoint starts answering the wrong status and nothing
-downstream can tell which of the four happened.
+``DownloadService.read_file`` is the boundary between the ``PublishedStore`` port
+and the domain, and it has to keep four failures apart rather than collapsing
+them into one: they have different causes, different owners, and different
+remedies. If this table loses a row, the endpoint starts answering the wrong
+status and nothing downstream can tell which of the four happened.
 
 The row that is easiest to lose is the security one. An unaddressable key and a
 forged token are both 403, and both arrive at an endpoint with no session, so
@@ -71,7 +71,9 @@ class _Signer:
 
 
 def _service(storage: _Storage, signer: _Signer | None = None) -> DownloadService:
-    return DownloadService(uow=object(), url_signer=signer or _Signer(), storage=storage)
+    return DownloadService(
+        uow=object(), url_signer=signer or _Signer(), published_store=storage
+    )
 
 
 class TestReadingTheArtifact:

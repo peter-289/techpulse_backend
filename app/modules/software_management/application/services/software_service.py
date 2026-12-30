@@ -26,9 +26,8 @@ from app.modules.software_management.domain.exceptions import (
     SoftwareDomainError,
     SoftwareNotFoundError,
 )
-from app.modules.software_management.domain.ports.artifact_stager import (
+from app.modules.software_management.domain.ports.artifact_upload import (
     ArtifactStreamUpload,
-    ArtifactUpload,
 )
 from app.modules.software_management.domain.ports.download_signer import (
     SignedDownloadUrl,
@@ -36,7 +35,10 @@ from app.modules.software_management.domain.ports.download_signer import (
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
-from app.modules.software_management.domain.ports.storage import Storage, StorageError
+from app.modules.software_management.domain.ports.storage import (
+    QuarantineStore,
+    StorageError,
+)
 from app.modules.software_management.domain.ports.unit_of_work import (
     SoftwareManagementUnitOfWork,
 )
@@ -66,7 +68,7 @@ class SoftwareService:
         self,
         *,
         download_service: DownloadService | None = None,
-        storage: Storage | None = None,
+        quarantine_store: QuarantineStore | None = None,
         unit_of_work: SoftwareManagementUnitOfWork | None = None,
         category_service: CategoryService | None = None,
         event_publisher: DomainEventPublisher | None = None,
@@ -74,7 +76,7 @@ class SoftwareService:
         upload_max_size_bytes: int = MAX_ARTIFACT_BYTES,
     ) -> None:
         self._download_service = download_service
-        self._storage = storage
+        self._quarantine = quarantine_store
         self._uow = unit_of_work
         self._category_service = category_service
         self._event_publisher = event_publisher
@@ -233,7 +235,7 @@ class SoftwareService:
         visibility: SoftwareVisibility,
         price_cents: int = 0,
         currency: str = "KES",
-        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
+        artifacts: Sequence[ArtifactStreamUpload],
         release_notes: str = "",
     ) -> tuple[Software, Version]:
         """Create a software package and queue every artifact for scanning.
@@ -252,7 +254,7 @@ class SoftwareService:
         uploads = self._validate_uploads(artifacts)
         semver = SemVer.parse(version_number)
 
-        if self._storage is None:
+        if self._quarantine is None:
             raise SoftwareDomainError("Storage is not configured.")
 
         if self._category_service is not None:
@@ -288,13 +290,13 @@ class SoftwareService:
         user_id: UUID,
         version_number: str,
         release_notes: str,
-        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
+        artifacts: Sequence[ArtifactStreamUpload],
         is_admin: bool = False,
     ) -> Version:
         uploads = tuple(artifacts)
         if not uploads:
             raise SoftwareDomainError("At least one artifact is required.")
-        if self._storage is None:
+        if self._quarantine is None:
             raise SoftwareDomainError("Storage is not configured.")
 
         software = await self.require_owner(
@@ -322,7 +324,7 @@ class SoftwareService:
         *,
         software: Software,
         version: Version,
-        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
+        artifacts: Sequence[ArtifactStreamUpload],
     ) -> tuple[Software, Version]:
         """Store the files, attach them to the aggregate, and commit.
 
@@ -374,11 +376,13 @@ class SoftwareService:
         self, *, software: Software, version: Version, artifact: Artifact
     ) -> ScanJob:
         """Create the durable relay job in the artifact transaction."""
-        expected_etag: str | None = None
-        stat = getattr(self._storage, "stat", None)
-        if stat is not None:
-            stored = await asyncio.to_thread(stat, storage_key=artifact.storage_key)
-            expected_etag = getattr(stored, "etag", None)
+        # Every QuarantineStore can stat what it just saved; the ETag is
+        # pinned on the job so the relay reads the exact object that was
+        # scanned, and adapters without one (none today) yield None.
+        stored = await asyncio.to_thread(
+            self._quarantine.stat, storage_key=artifact.storage_key
+        )
+        expected_etag: str | None = stored.etag
         now = datetime.now(UTC)
         job = ScanJob(
             id=uuid4(),
@@ -631,7 +635,7 @@ class SoftwareService:
         *,
         version: Version,
         software: Software,
-        uploaded: ArtifactUpload | ArtifactStreamUpload,
+        uploaded: ArtifactStreamUpload,
         stored_keys: list[str],
     ) -> Artifact:
         filename = self._sanitize_filename(uploaded.filename)
@@ -643,28 +647,22 @@ class SoftwareService:
         storage_key = f"software/{software.id}/versions/{version.id}/{artifact_id}"
 
         stored_keys.append(storage_key)
-        if isinstance(uploaded, ArtifactStreamUpload):
-            try:
-                stored = await asyncio.to_thread(
-                    self._storage.save_stream,
-                    storage_key=storage_key,
-                    source=uploaded.stream,
-                    max_size_bytes=self._upload_max_size_bytes,
-                )
-            except StorageError as exc:
-                raise SoftwareDomainError(
-                    "Uploaded artifact could not be stored."
-                ) from exc
-            artifact_sha256 = stored.sha256
-            artifact_size = stored.size_bytes
-        else:
-            await asyncio.to_thread(
-                self._storage.save,
+        # The request stream goes straight to quarantine. Bounded reads,
+        # hashing, size enforcement and partial-write cleanup all belong to
+        # the storage adapter; no application staging file exists on this path.
+        try:
+            stored = await asyncio.to_thread(
+                self._quarantine.save_stream,
                 storage_key=storage_key,
-                source_path=uploaded.temp_path,
+                source=uploaded.stream,
+                max_size_bytes=self._upload_max_size_bytes,
             )
-            artifact_sha256 = uploaded.sha256
-            artifact_size = uploaded.size_bytes
+        except StorageError as exc:
+            raise SoftwareDomainError(
+                "Uploaded artifact could not be stored."
+            ) from exc
+        artifact_sha256 = stored.sha256
+        artifact_size = stored.size_bytes
         if not artifact_sha256:
             raise SoftwareDomainError("Storage did not return an artifact checksum.")
 
@@ -688,47 +686,35 @@ class SoftwareService:
         for storage_key in reversed(storage_keys):
             try:
                 # TODO: register function to a worker
-                await asyncio.to_thread(self._storage.delete, storage_key=storage_key)
+                await asyncio.to_thread(self._quarantine.delete, storage_key=storage_key)
             except Exception:
                 logger.info("Failed to cleanup artifact %s", storage_key)
 
     def _validate_uploads(
-        self, uploads: Sequence[ArtifactUpload | ArtifactStreamUpload]
-    ) -> tuple[ArtifactUpload | ArtifactStreamUpload, ...]:
+        self, uploads: Sequence[ArtifactStreamUpload]
+    ) -> tuple[ArtifactStreamUpload, ...]:
         """Validate artifacts uploads"""
         uploads = tuple(uploads)
         if not uploads:
             raise SoftwareDomainError("At least one artifact is required.")
-        if len(uploads) >= MAX_ARTIFACTS_PER_VERSION:
+        if len(uploads) > MAX_ARTIFACTS_PER_VERSION:
             raise SoftwareDomainError(
-                f"An artifact can have atmost {MAX_ARTIFACTS_PER_VERSION} artifacts."
+                f"A version can have at most {MAX_ARTIFACTS_PER_VERSION} artifacts."
             )
 
         seen_names: set[str] = set()
-        total_bytes = 0
 
         for upload in uploads:
-            if isinstance(upload, ArtifactStreamUpload):
-                # Size is bounded by the storage adapter while it consumes the
-                # request stream; no route-level staging read is required.
-                upload_size = 0
-            else:
-                if upload.size_bytes <= 0:
-                    raise SoftwareDomainError("Uploaded file is empty.")
-                if upload.size_bytes >= self._upload_max_size_bytes:
-                    raise SoftwareDomainError("Uploaded file too large.")
-                upload_size = upload.size_bytes
-            total_bytes += upload_size
-
+            # Size is bounded by the storage adapter while it consumes the
+            # request stream; no route-level staging read is required. An
+            # empty upload is rejected by the Artifact's positive-size
+            # invariant once the adapter reports the stored size back.
             name_key = self._sanitize_filename(upload.filename).casefold()
             if name_key in seen_names:
                 raise SoftwareDomainError(
                     "Artifacts filenames must be unique within a version."
                 )
             seen_names.add(name_key)
-
-        if total_bytes >= MAX_VERSION_BYTES:
-            raise SoftwareDomainError("Combined artifacts size too large.")
 
         return uploads
 
