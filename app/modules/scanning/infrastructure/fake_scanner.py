@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from collections import deque
 import hashlib
+from collections import deque
 
 from app.modules.scanning.domain.ports import (
-    ScanRequest,
     ScannerAdmission,
     ScannerClient,
     ScannerReport,
+    ScanRequest,
 )
 from app.modules.scanning.domain.scan_job import ScanJob
 
