@@ -830,6 +830,20 @@ module-level singletons. Development gets RustFS from `docker-compose.yml`, with
 production buckets come from IaC and the flag stays off (`ensure_buckets`
 refuses when it is off).
 
+Two mechanisms in `save_stream` are load-bearing and were only correct once
+tested (`tests/integration/test_s3_storage_adapter.py`, moto-backed):
+
+* **Reads honour requested sizes faithfully.** The transfer manager decides
+  single-PUT versus multipart by comparing a probe read against the threshold;
+  a capped read reports every stream as smaller than it is and silently
+  truncates uploads above the cap. A read with no size is a read-to-end.
+* **The checksum is stamped after the upload.** The SHA-256 is only known once
+  the stream has been consumed, and promotion verifies the quarantined object
+  against it by reading it back from metadata — so the adapter stamps it with a
+  metadata-replace copy and heads once more for the final size and ETag.
+  Entity tags are quoted at the wire boundary (`If-Match`,
+  `CopySourceIfMatch`); the bare form is refused with a 412 by strict servers.
+
 *(not implemented)* `AzureBlobStorage` and any other backend; presigned
 direct-from-store downloads — `presign_download` is implemented on the adapter
 and declared on `PublishedStore`, but no flow calls it: downloads stream through

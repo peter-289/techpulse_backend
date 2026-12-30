@@ -221,6 +221,23 @@ def _content_disposition(filename: str) -> str:
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
+def _quoted_etag(etag: str) -> str:
+    """The wire form of an entity tag: quoted, per RFC 7232.
+
+    ``stat`` and ``save_stream`` hand back the bare value — it is an identity
+    in the port's vocabulary — but ``If-Match`` and ``CopySourceIfMatch``
+    headers carry the quoted form. A server that compares literally refuses
+    the bare one with a 412, which fails a promotion that should succeed.
+    """
+    return '"' + etag.strip('"') + '"'
+
+
+#: Operations that address buckets rather than objects. A not-found from one
+#: of these means the bucket is missing — a misconfiguration, not a missing
+#: artifact — and the readiness probe must be able to say so.
+_BUCKET_OPERATIONS = frozenset({"ready", "ensure_buckets"})
+
+
 def _translate(exc: Exception, operation: str) -> StorageError:
     """Map boto errors to port errors. Messages never include endpoints or keys."""
     if isinstance(exc, StorageError):
@@ -238,6 +255,8 @@ def _translate(exc: Exception, operation: str) -> StorageError:
             "storage %s failed: code=%s status=%s", operation, code, http_status
         )
         if code in _NOT_FOUND_CODES:
+            if operation in _BUCKET_OPERATIONS:
+                return StorageUnavailableError("Storage is misconfigured.")
             return StorageFileNotFoundError("Object not found.")
         if code in _CONFIG_CODES:
             return StorageUnavailableError("Storage is misconfigured.")
@@ -349,10 +368,16 @@ class S3Storage:
         class HashingReader:
             def read(self, size: int = -1) -> bytes:
                 nonlocal total
-                bounded = (
-                    1024 * 1024 if size is None or size < 0 else min(size, 1024 * 1024)
-                )
-                chunk = source.read(bounded)
+                # Requested sizes are honoured faithfully. The transfer
+                # manager decides single-PUT versus multipart by comparing a
+                # probe read against the threshold, and a capped read reports
+                # every stream as smaller than it is — which silently
+                # truncates uploads above the cap. A read with no size is a
+                # read-to-end and must return the remainder, not a slice.
+                if size is None or size < 0:
+                    chunk = source.read()
+                else:
+                    chunk = source.read(size)
                 if not chunk:
                     return b""
                 total += len(chunk)
@@ -361,19 +386,30 @@ class S3Storage:
                 digest.update(chunk)
                 return chunk
 
+        bucket = self._bucket(StorageArea.QUARANTINE)
         try:
             self._client.upload_fileobj(
                 HashingReader(),
-                self._bucket(StorageArea.QUARANTINE),
+                bucket,
                 key,
                 ExtraArgs={"ContentType": _OCTET_STREAM},
                 Config=self._transfer,
             )
-            head = self._client.head_object(
-                Bucket=self._bucket(StorageArea.QUARANTINE), Key=key
+            # The checksum is only known once the stream has been consumed,
+            # and promotion verifies the quarantined object against it by
+            # reading it back from metadata — so stamp it on with a
+            # metadata-replace copy, then head once for the final size and
+            # the ETag the copy minted.
+            self._client.copy_object(
+                Bucket=bucket,
+                Key=key,
+                CopySource={"Bucket": bucket, "Key": key},
+                Metadata={"sha256": digest.hexdigest()},
+                MetadataDirective="REPLACE",
             )
+            head = self._client.head_object(Bucket=bucket, Key=key)
         except Exception as exc:
-            self._best_effort_delete(self._bucket(StorageArea.QUARANTINE), key)
+            self._best_effort_delete(bucket, key)
             if isinstance(exc, StorageWriteError):
                 raise
             raise _translate(exc, "save_stream") from exc
@@ -436,7 +472,7 @@ class S3Storage:
             "Key": key,
         }
         if expected_etag:
-            params["IfMatch"] = expected_etag.strip('"')
+            params["IfMatch"] = _quoted_etag(expected_etag)
         body = None
         try:
             response = self._client.get_object(**params)
@@ -680,7 +716,7 @@ class S3ArtifactPromoter(ArtifactPromoter):
                     self._storage._bucket(StorageArea.PUBLISHED),
                     storage_key,
                     ExtraArgs=(
-                        {"CopySourceIfMatch": expected_etag}
+                        {"CopySourceIfMatch": _quoted_etag(expected_etag)}
                         if expected_etag is not None
                         else None
                     ),

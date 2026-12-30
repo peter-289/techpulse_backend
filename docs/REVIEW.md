@@ -2000,3 +2000,25 @@ The HTTP surface (the pin confirms it), the relay's wire behaviour, the ratchet 
 ### Verification
 
 `python -m tests.architecture.layer_rules` reports all eight rules `[ok]`; `tests/architecture` is 70/70 green including the four boundary tests that were red; the full suite is 846 passed, 16 skipped, 0 failed.
+
+---
+
+## Phase 13 — S3 adapter coverage, and four bugs it found immediately
+
+The S3 adapter was the only artifact-storage backend (ADR 0041) and had zero tests — the generation-1 removal made it load-bearing, but nothing had ever executed it: the object branch of the old container had never run, and the E2E pipeline test stands in the store with an in-memory fake. This phase adds `tests/integration/test_s3_storage_adapter.py` — 63 tests against moto's in-process S3 (real boto3 semantics, no Docker, CI unchanged) — plus a lying-client section for the guards an honest server cannot provoke.
+
+The first run failed 8 tests, and behind 6 test bugs sat 4 adapter bugs. Two were catastrophic:
+
+1. **Every upload over 1 MiB was silently truncated to 2 MiB.** `HashingReader` capped every read at 1 MiB, which broke s3transfer's size protocol twice over: the probe read against the multipart threshold always came back short, so every stream was routed to a single PUT; and the read-to-end call (`read()` with no size) returned a capped slice instead of the remainder. The stored size matched the truncated total, so the size guard passed — a 10 MiB package would have arrived as 2 MiB of someone's file with a matching checksum, queued for scanning, and promoted. Latent only because this code had never executed against a real store.
+2. **Promotion was impossible for stream uploads.** `save_stream` computed the SHA-256 while reading but never persisted it; `promote` verifies the quarantined object against the scan's expected checksum by reading it back from metadata. Every object uploaded through the main path would have failed promotion with "Quarantine checksum does not match the scan." Fixed with a metadata-replace copy after the upload (the digest only exists once the stream is consumed), then one head for the final size and ETag.
+
+The other two:
+
+3. **Unquoted entity tags on the wire.** `If-Match` and `CopySourceIfMatch` carried the bare ETag; the quoted form is what RFC 7232 prescribes, and strict servers answer the bare one with a 412 — failing promotions and pinned reads that should succeed. The adapter now quotes at the wire boundary; the port's vocabulary (`StoredObject.etag`) stays bare.
+4. **A missing bucket said "object not found."** A HEAD against a missing bucket and a HEAD against a missing key are indistinguishable by status alone, but the store distinguishes them by code (`NoSuchBucket` vs `404`), and the readiness probe must be able to say "misconfigured". Bucket-level operations now map not-found to misconfiguration; object-level reads keep the object semantics.
+
+The suite also pins what the adapter promises and the marketplace's safety argument rests on: quarantine is not readable through the download port and the download port is not readable through the quarantine port; promotion refuses a checksum or ETag that does not match the scan and is idempotent across a crash before the lifecycle commit; oversized streams are refused mid-read and leave nothing behind; multipart transfers travel end to end and read back in bounded chunks; presigned URLs address the published bucket only and carry a sanitised disposition; error messages never carry the endpoint, credentials, or bucket names.
+
+The lying-client section covers the guards no honest mock can provoke: a stored size that disagrees with the file sent, a copy that disagrees with its source, a network that dies mid-request, and the upload extras (forced `octet-stream`, configured server-side encryption).
+
+Suite after the phase: 909 passed, 16 skipped, 0 failed. `moto==5.2.7` joins the test-tooling block of `requirements.txt`; the test endpoint is registered with moto through `MOTO_S3_CUSTOM_ENDPOINTS` so a misrouted request can never reach the network.

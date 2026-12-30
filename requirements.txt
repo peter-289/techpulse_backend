@@ -68,3 +68,6 @@ httpx==0.28.1
 # test_compose_wiring.py parses docker-compose.yml with it; the import was
 # missing from the module until the suite was run outside CI's image.
 PyYAML==6.0.5
+# In-process S3 for the storage adapter tests: real boto3 semantics, no
+# Docker, so the CI test job stays exactly as it is.
+moto==5.2.7
