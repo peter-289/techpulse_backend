@@ -25,12 +25,36 @@ expired transfer leases and turns due `scan_jobs` rows into wake-ups. Redis
 loss costs wake-up latency, never correctness — the next reconcile rebuilds
 the wake-ups from PostgreSQL.
 
+## Report trust
+
+The scanner API carries no report endpoint. The job status names the report
+object (`report_ref`) and the digest of the signed report bytes
+(`report_sha256`); the marketplace reads the object from the reports bucket
+(`S3_BUCKET_REPORTS`) with a read-only identity and verifies it — digest,
+canonical JSON, Ed25519 signature, schema, job/submission identity, binary
+hash and size, verdict against the status — before a verdict is applied.
+
+Configuration the settings validator enforces for any active mode:
+
+- `SCANNER_REPORT_PUBLIC_KEY` — path to the Ed25519 PEM public key the scanner
+  signs reports with. The worker loads it at startup and refuses to start
+  without it (or with a wrong-type key). Rotate by exchanging the file and
+  rolling the workers; v1 has one key per environment (ADR 0044).
+- The reports bucket must exist and be readable by the worker's storage
+  identity (`S3_WORKER_*` when configured, otherwise the API identity). The
+  marketplace never writes to it; a write-capable identity there could forge
+  verdicts.
+
+A report that fails any check fails the job (`scan_failed`) — fail-closed, and
+never a silent fallback to the baseline checks.
+
 ## Safety
 
 Transfer workers relay opaque bytes only. They must have quarantine read
 credentials and no published-download signing credentials. Control workers do
 not read quarantine. Scanner credentials are mTLS client credentials and never
-include object-store access.
+include object-store access; the reports-bucket read is the marketplace's own
+read-only identity, separate from both.
 
 An ETag change, size/hash mismatch, lost lease, fencing conflict, scanner
 capacity response, or malformed report is fail-closed. Do not manually mark a

@@ -48,6 +48,44 @@ def test_dev_environment_alias_is_allowed_for_scanner_rollout() -> None:
         )
 
 
+def test_an_active_relay_requires_a_report_verification_key() -> None:
+    """A report that cannot be verified is not a verdict.
+
+    The relay verifies every scanner report against SCANNER_REPORT_PUBLIC_KEY;
+    an active mode without the key would fetch reports it cannot trust, so the
+    settings refuse to start. The fake-scanner opt-in is the only exemption,
+    and the fake never reaches a real environment.
+    """
+    with pytest.raises(RuntimeError, match="SCANNER_REPORT_PUBLIC_KEY"):
+        AppSettings(
+            ENVIRONMENT="development",
+            SCANNER_INTEGRATION_MODE="shadow",
+            SCANNER_ENDPOINT_URL="https://scanner.example.test",
+        )
+
+
+def test_the_fake_scanner_needs_no_verification_key() -> None:
+    config = AppSettings(
+        ENVIRONMENT="development",
+        SCANNER_INTEGRATION_MODE="shadow",
+        SCANNER_ALLOW_FAKE=True,
+    )
+    assert config.SCANNER_ALLOW_FAKE is True
+
+
+def test_bucket_names_must_be_distinct() -> None:
+    """Quarantine, published, and reports are three buckets with three jobs.
+
+    A collision would put scanner reports in the artifact lifecycle's path —
+    the reports bucket belongs to the scanner environment and the marketplace
+    only ever reads it.
+    """
+    with pytest.raises(RuntimeError, match="distinct"):
+        AppSettings(S3_BUCKET_PUBLISHED="techpulse-quarantine")
+    with pytest.raises(RuntimeError, match="distinct"):
+        AppSettings(S3_BUCKET_REPORTS="techpulse-published")
+
+
 def test_fake_scanner_is_an_explicit_dev_opt_in_instead_of_an_endpoint() -> None:
     """SCANNER_ALLOW_FAKE stands in for the endpoint in development only.
 

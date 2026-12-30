@@ -8,8 +8,8 @@ from app.modules.scanning.domain.ports import (
     ScannerAdmission,
     ScannerClient,
     ScannerReport,
-    ScannerSubmission,
 )
+from app.modules.scanning.domain.scan_job import ScanJob
 
 
 class FakeScannerClient(ScannerClient):
@@ -49,14 +49,12 @@ class FakeScannerClient(ScannerClient):
             total += len(chunk)
         self.uploaded[scanner_job_id] = (digest.hexdigest(), total)
 
-    async def submit(self, request: ScanRequest) -> ScannerSubmission:
-        self.requests.append(request)
-        return ScannerSubmission(scanner_job_id=f"fake-{len(self.requests)}")
-
     async def poll(self, scanner_job_id: str) -> str:
         return "completed" if self._reports else "running"
 
-    async def fetch_report(self, scanner_job_id: str) -> ScannerReport:
+    async def fetch_report(self, job: ScanJob) -> ScannerReport:
+        # The scripted reports are pre-bound by the test that scripts them;
+        # the job is accepted (and ignored) to honour the port's contract.
         if not self._reports:
             raise RuntimeError("No scripted scanner report.")
         return self._reports.popleft()

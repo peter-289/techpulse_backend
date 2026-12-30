@@ -868,8 +868,9 @@ synchronous scan fallback, and an artifact whose verdict never arrives stays
 
 | Component | Role |
 |---|---|
-| `HttpScannerClient` | mTLS scanner adapter with streaming content upload, in the scanning module's `infrastructure/`. Implements the `ScannerClient` and `ScannerRelayClient` ports. |
-| `FakeScannerClient` | Deterministic double for lifecycle and crash-recovery tests; scripted reports, admission capacity, rejection. |
+| `HttpScannerClient` | mTLS scanner adapter with streaming content upload, in the scanning module's `infrastructure/`. Implements the `ScannerClient` and `ScannerRelayClient` ports. `fetch_report` follows the OpenAPI contract: the scanner API carries no report endpoint, so the status response names the report object and its digest, the bytes are read from the private reports store, and they are verified — digest, canonical form, Ed25519 signature, schema, job/submission identity, binary hash and size, verdict against the status — before a verdict is returned. |
+| `FakeScannerClient` | Deterministic double for lifecycle and crash-recovery tests; scripted reports, admission capacity, rejection. Scripted reports are pre-bound by the test that scripts them. |
+| `S3ReportObjectReader` | Read-only access to the scanner's reports bucket (`app/infrastructure/storage/s3_report_reader.py`). The reports bucket belongs to the scanner environment: the scanner writes, the marketplace reads with a read-only identity and never signs, writes, or touches the artifact buckets. References are charset-checked before they become keys; objects are bounded before they are buffered. |
 
 **The worker composition is built**
 (`app/modules/scanning/infrastructure/scan_context.py`): the arq
@@ -887,7 +888,10 @@ PostgreSQL, artifacts stay `SCAN_PENDING`, and the security views show them as
 queued. `SCANNER_ALLOW_FAKE` is the explicit development opt-in that runs the
 pipeline against the deterministic fake scanner; production rejects it outright.
 Any active mode requires the mTLS endpoint and certificate files the settings
-validator enforces.
+validator enforces — and, in every environment, `SCANNER_REPORT_PUBLIC_KEY`:
+the path to the Ed25519 PEM public key reports are signed with, loaded at
+startup, refused if missing or of the wrong type. A worker that cannot verify
+reports does not start; a report that cannot be verified is not a verdict.
 
 Two invariants the composition keeps:
 
@@ -902,14 +906,22 @@ Two invariants the composition keeps:
 Verdicts are applied *before* the job is marked complete, so a crash between
 the two re-polls and re-applies idempotently instead of stranding the
 artifact; the lifecycle service no-ops an already-applied verdict for the same
-job. Report verification is the baseline `StrictReportVerifier` (identity,
-checksum, size, score); the production signed-report verifier is a separate
-adapter that does not exist yet.
+job.
+
+Report trust is layered. The HTTP adapter verifies the signed report itself
+(`app/modules/security/scanner_report_verifier.py`: digest against the status,
+canonical JSON, Ed25519 signature, strict schema, job/submission identity,
+binary binding, verdict against the status) before returning a report at all.
+The orchestrator then runs the baseline `StrictReportVerifier` — a second,
+independent check of the report against the job it is about to apply it to —
+which is also the only verification the fake-scanner path has. A failure at
+either layer raises, and the orchestrator's existing boundary fails the job:
+an untrustworthy report can never become a verdict.
 
 *(not implemented)* `ClamAVScanner`, `VirusTotalScanner`, a `HeuristicScanner` by
-that name, and wiring the Ed25519 signed-report verifier
-(`app/modules/security/scanner_report_verifier.py` — implemented, tested, and
-deliberately not connected to report retrieval yet) into the relay.
+that name, and report-key rotation — v1 trusts one static public key per
+environment (ADR 0044); KMS-backed versioned keys are the production evolution
+of ADR 0033, not a v1 dependency.
 
 ### 8.4 Event delivery
 

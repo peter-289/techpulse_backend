@@ -160,7 +160,7 @@ class ScanOrchestrator:
             return job
 
         try:
-            report = await self._scanner.fetch_report(job.scanner_job_id)
+            report = await self._scanner.fetch_report(job)
             self._verifier.verify(report, job)
             # The verdict is applied *before* the job is marked complete. A
             # crash between the two re-polls the job (it is still SCANNING,

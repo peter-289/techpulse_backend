@@ -193,6 +193,11 @@ class AppSettings(BaseSettings):
     S3_WORKER_SECRET_ACCESS_KEY: str = ""
     S3_BUCKET_QUARANTINE: str = "techpulse-quarantine"
     S3_BUCKET_PUBLISHED: str = "techpulse-published"
+    # The scanner's reports bucket: the scanner writes signed report objects,
+    # the marketplace reads them with a read-only identity. It belongs to the
+    # scanner environment, not the artifact lifecycle — the marketplace never
+    # writes to it and the artifact adapter never reads from it.
+    S3_BUCKET_REPORTS: str = "techpulse-reports"
     S3_REGION: str = "us-east-1"
     S3_ADDRESSING_STYLE: str = "path"
     S3_VERIFY_TLS: bool = True
@@ -230,6 +235,10 @@ class AppSettings(BaseSettings):
     SCANNER_MTLS_CERT_FILE: str = ""
     SCANNER_MTLS_KEY_FILE: str = ""
     SCANNER_MTLS_CA_FILE: str = ""
+    # Path to the Ed25519 PEM public key scanner reports are signed with.
+    # Required whenever the relay runs against a real scanner: a report that
+    # cannot be verified is not a verdict. Development may opt out of the key
+    # only by opting into SCANNER_ALLOW_FAKE.
     SCANNER_REPORT_PUBLIC_KEY: str = ""
     SCANNER_VENDOR: str = "default"
     WORKER_POOL: str = "all"
@@ -402,6 +411,31 @@ class AppSettings(BaseSettings):
                 "Scanner shadow/enforce modes cannot start until the pull-based "
                 "scanner transport is configured, or SCANNER_ALLOW_FAKE opts the "
                 "environment into the deterministic fake scanner for development."
+            )
+        if (
+            self.SCANNER_INTEGRATION_MODE != "off"
+            and not self.SCANNER_ALLOW_FAKE
+            and not self.SCANNER_REPORT_PUBLIC_KEY.strip()
+        ):
+            raise RuntimeError(
+                "The relay verifies scanner reports against "
+                "SCANNER_REPORT_PUBLIC_KEY (the path to the Ed25519 PEM public "
+                "key); a report that cannot be verified is not a verdict. "
+                "Development may opt out only via SCANNER_ALLOW_FAKE."
+            )
+        if (
+            len(
+                {
+                    self.S3_BUCKET_QUARANTINE,
+                    self.S3_BUCKET_PUBLISHED,
+                    self.S3_BUCKET_REPORTS,
+                }
+            )
+            < 3
+        ):
+            raise RuntimeError(
+                "S3 bucket names must be distinct: quarantine, published, and "
+                "reports."
             )
         self.WORKER_POOL = (self.WORKER_POOL or "all").strip().lower()
         if self.WORKER_POOL not in {"all", "transfer", "control"}:

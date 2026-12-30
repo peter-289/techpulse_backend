@@ -100,7 +100,19 @@ Enablement remains fail-closed: `SCANNER_INTEGRATION_MODE=off` without
 until an operator opts in. See ADR 0042 for the mode semantics and the serial
 pool constraint, and `docs/scan-relay/runbook.md` for operating it.
 
-Still open, by design: the Ed25519 signed-report verifier for production
-scanner reports (the baseline `StrictReportVerifier` checks identity, checksum,
-size and score, not signatures), and the layer-boundary debt the scanning
-module carries (ARCHITECTURE.md §3.1).
+Signed-report verification is wired (phase 14): the scanner API carries no
+report endpoint per the OpenAPI contract, so `HttpScannerClient.fetch_report`
+reads the status response (which names the report object and its digest),
+reads the signed bytes from the private reports bucket
+(`S3ReportObjectReader`, read-only), and verifies digest, canonical form,
+Ed25519 signature, schema, job/submission identity, binary binding and verdict
+against the status before a verdict is returned. The orchestrator's baseline
+`StrictReportVerifier` remains as a second independent check — and as the only
+verification the fake-scanner path has. `SCANNER_REPORT_PUBLIC_KEY` (the path
+to the Ed25519 PEM) is required in every active mode; a worker that cannot
+load it does not start. See ADR 0044.
+
+Still open, by design: report-key rotation (v1 trusts one static key per
+environment) and the legacy `security_scan_reports` counts in the admin
+overview (the table is read, not written, since phase 10; moving those counts
+onto `ScanJob` projections needs a migration).

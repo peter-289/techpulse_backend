@@ -24,10 +24,11 @@ stay ``SCAN_PENDING`` — fail-closed, which is the safe direction.
 
 from __future__ import annotations
 
-from arq.connections import RedisSettings
-from arq.cron import cron
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
+
+from arq.connections import RedisSettings
+from arq.cron import cron
 
 from app.core.config import settings
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
@@ -134,9 +135,13 @@ async def reconcile_scan_jobs(ctx: dict) -> int:
         record_scan_event(ctx, "techpulse_scan_reconciliation_runs_total")
         return recovered + len(transfer_jobs) + len(control_jobs)
     for job in transfer_jobs:
-        await redis.enqueue_job("transfer_scan_job", str(job.id), _queue_name="scanning-transfer")
+        await redis.enqueue_job(
+            "transfer_scan_job", str(job.id), _queue_name="scanning-transfer"
+        )
     for job in control_jobs:
-        await redis.enqueue_job("control_scan_job", str(job.id), _queue_name="scanning-control")
+        await redis.enqueue_job(
+            "control_scan_job", str(job.id), _queue_name="scanning-control"
+        )
     record_scan_event(ctx, "techpulse_scan_reconciliation_runs_total")
     return recovered + len(transfer_jobs) + len(control_jobs)
 

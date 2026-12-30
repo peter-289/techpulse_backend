@@ -21,10 +21,12 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 
 from app.core.config import settings
 from app.modules.scanning.infrastructure.fake_scanner import FakeScannerClient
+from app.infrastructure.storage.s3_report_reader import S3ReportObjectReader
 from app.modules.scanning.infrastructure.http_scanner import HttpScannerClient
 from app.modules.scanning.infrastructure import scan_context
 
@@ -60,6 +62,21 @@ def mtls_files(tmp_path_factory):
     return str(directory / "client.key"), str(directory / "client.crt"), str(directory / "ca.crt")
 
 
+@pytest.fixture(scope="module")
+def report_public_key_file(tmp_path_factory) -> str:
+    """A real Ed25519 public key in PEM form — the shape the scanner signs
+    reports with and the composition loads from SCANNER_REPORT_PUBLIC_KEY."""
+    path = tmp_path_factory.mktemp("report-key") / "scanner_public.pem"
+    private = Ed25519PrivateKey.generate()
+    path.write_bytes(
+        private.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    )
+    return str(path)
+
+
 def _settings(**overrides) -> SimpleNamespace:
     base = dict(
         SCANNER_INTEGRATION_MODE="off",
@@ -69,6 +86,7 @@ def _settings(**overrides) -> SimpleNamespace:
         SCANNER_MTLS_CERT_FILE="",
         SCANNER_MTLS_KEY_FILE="",
         SCANNER_MTLS_CA_FILE="",
+        SCANNER_REPORT_PUBLIC_KEY="",
         S3_ENDPOINT_URL="http://localhost:9000",
         S3_PUBLIC_ENDPOINT_URL="",
         S3_ACCESS_KEY_ID="api-key",
@@ -78,6 +96,7 @@ def _settings(**overrides) -> SimpleNamespace:
         S3_REGION="us-east-1",
         S3_BUCKET_QUARANTINE="techpulse-quarantine",
         S3_BUCKET_PUBLISHED="techpulse-published",
+        S3_BUCKET_REPORTS="techpulse-reports",
         S3_ADDRESSING_STYLE="path",
         S3_VERIFY_TLS=True,
         S3_SERVER_SIDE_ENCRYPTION=None,
@@ -127,7 +146,9 @@ class TestScannerClient:
         scanner = scan_context.build_scanner_client(_settings(SCANNER_VENDOR=vendor))
         assert isinstance(scanner, FakeScannerClient)
 
-    def test_anything_else_builds_the_mtls_http_client(self, mtls_files) -> None:
+    def test_anything_else_builds_the_mtls_http_client(
+        self, mtls_files, report_public_key_file
+    ) -> None:
         key_file, cert_file, ca_file = mtls_files
         scanner = scan_context.build_scanner_client(
             _settings(
@@ -136,9 +157,74 @@ class TestScannerClient:
                 SCANNER_MTLS_CERT_FILE=cert_file,
                 SCANNER_MTLS_KEY_FILE=key_file,
                 SCANNER_MTLS_CA_FILE=ca_file,
+                SCANNER_REPORT_PUBLIC_KEY=report_public_key_file,
             )
         )
         assert isinstance(scanner, HttpScannerClient)
+
+    def test_a_missing_report_public_key_fails_startup(self, mtls_files) -> None:
+        """A worker that cannot verify reports must not start, not degrade."""
+        key_file, cert_file, ca_file = mtls_files
+        with pytest.raises(RuntimeError, match="could not be read"):
+            scan_context.build_scanner_client(
+                _settings(
+                    SCANNER_INTEGRATION_MODE="enforce",
+                    SCANNER_ENDPOINT_URL="https://scanner.example.test",
+                    SCANNER_MTLS_CERT_FILE=cert_file,
+                    SCANNER_MTLS_KEY_FILE=key_file,
+                    SCANNER_MTLS_CA_FILE=ca_file,
+                    SCANNER_REPORT_PUBLIC_KEY="/nonexistent/scanner_public.pem",
+                )
+            )
+
+    def test_a_non_ed25519_report_key_is_refused(
+        self, mtls_files, tmp_path
+    ) -> None:
+        """An RSA public key PEM loads fine as a key — and is the wrong key.
+
+        The scanner signs reports with Ed25519; anything else means the wrong
+        secret was mounted, and failing at startup beats failing every report.
+        """
+        rsa_public = tmp_path / "rsa_public.pem"
+        rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rsa_public.write_bytes(
+            rsa_key.public_key().public_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        with pytest.raises(RuntimeError, match="Ed25519"):
+            scan_context.load_report_public_key(
+                _settings(SCANNER_REPORT_PUBLIC_KEY=str(rsa_public))
+            )
+
+    def test_the_report_key_loads_as_ed25519(self, report_public_key_file) -> None:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        key = scan_context.load_report_public_key(
+            _settings(SCANNER_REPORT_PUBLIC_KEY=report_public_key_file)
+        )
+        assert isinstance(key, Ed25519PublicKey)
+
+
+class TestReportReader:
+    def test_the_reader_targets_the_reports_bucket_on_the_worker_identity(
+        self,
+    ) -> None:
+        reader = scan_context.build_report_reader(
+            _settings(
+                S3_WORKER_ACCESS_KEY_ID="worker-key",
+                S3_WORKER_SECRET_ACCESS_KEY="worker-secret",
+            )
+        )
+        assert isinstance(reader, S3ReportObjectReader)
+        assert reader._bucket == "techpulse-reports"  # noqa: SLF001
+
+    def test_without_worker_credentials_it_falls_back_to_the_api_identity(
+        self,
+    ) -> None:
+        reader = scan_context.build_report_reader(_settings())
+        assert reader._bucket == "techpulse-reports"  # noqa: SLF001
 
 
 class TestStorageViews:

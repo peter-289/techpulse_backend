@@ -35,11 +35,23 @@ The storage views are built on the worker's own S3 identity when one is
 configured (quarantine reads and promotion rights, never published-download
 signing); development without worker credentials falls back to the API
 identity, logged as the fallback it is.
+
+Report trust follows the same identity rule: the scanner's mTLS credentials
+never touch object storage, so the signed report bytes are read from the
+private reports bucket with the worker's storage identity, and verified
+(digest, canonical form, Ed25519 signature, schema, job/submission identity,
+binary binding, verdict) inside the HTTP client before a verdict is returned.
+The public key is a PEM file path, loaded at startup — a worker with the
+relay enabled against a real scanner and no readable key does not start.
 """
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from app.core.config import settings
 from app.infrastructure.database.db_setup import SessionLocal
@@ -47,6 +59,7 @@ from app.infrastructure.database.unit_of_work import UnitOfWork
 from app.infrastructure.events.logging_event_publisher import (
     LoggingDomainEventPublisher,
 )
+from app.infrastructure.storage.s3_report_reader import S3ReportObjectReader
 from app.infrastructure.storage.s3_storage import (
     S3ArtifactPromoter,
     S3QuarantineStore,
@@ -68,8 +81,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "build_relay_context",
+    "build_report_reader",
     "build_scanner_client",
     "build_storage_views",
+    "load_report_public_key",
     "on_shutdown",
     "on_startup",
     "relay_is_enabled",
@@ -91,13 +106,76 @@ def relay_is_enabled(settings_obj=settings) -> bool:
     )
 
 
+def load_report_public_key(settings_obj=settings) -> Ed25519PublicKey:
+    """Load the Ed25519 public key scanner reports are signed with.
+
+    The setting is a path to a PEM file, consistent with the mTLS file
+    settings: keys are mounted, not inlined into the environment. A missing,
+    unreadable, or non-Ed25519 key is a startup failure, not a run-time
+    surprise — the relay must never fetch a report it cannot verify.
+    """
+    path = Path(settings_obj.SCANNER_REPORT_PUBLIC_KEY)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(
+            f"SCANNER_REPORT_PUBLIC_KEY could not be read ({path}): {exc}"
+        ) from exc
+    try:
+        key = load_pem_public_key(data)
+    except ValueError as exc:
+        raise RuntimeError(
+            "SCANNER_REPORT_PUBLIC_KEY is not a valid PEM public key."
+        ) from exc
+    if not isinstance(key, Ed25519PublicKey):
+        raise RuntimeError(
+            "SCANNER_REPORT_PUBLIC_KEY must be an Ed25519 public key; the "
+            "scanner signs reports with Ed25519."
+        )
+    return key
+
+
+def build_report_reader(settings_obj=settings) -> S3ReportObjectReader:
+    """Read-only access to the scanner's reports bucket.
+
+    The scanner's mTLS credentials never include object-store access, so the
+    report bytes come back over the worker's storage identity — the same rule
+    the storage views follow, worker credentials first, API identity as the
+    logged development fallback.
+    """
+    if settings_obj.S3_WORKER_ACCESS_KEY_ID and settings_obj.S3_WORKER_SECRET_ACCESS_KEY:
+        access_key, secret_key = (
+            settings_obj.S3_WORKER_ACCESS_KEY_ID,
+            settings_obj.S3_WORKER_SECRET_ACCESS_KEY,
+        )
+    else:
+        logger.warning(
+            "[scan-worker] no S3 worker credentials configured; the reports "
+            "reader falls back to the API identity (development only)"
+        )
+        access_key = settings_obj.S3_ACCESS_KEY_ID
+        secret_key = settings_obj.S3_SECRET_ACCESS_KEY
+    return S3ReportObjectReader(
+        endpoint_url=settings_obj.S3_ENDPOINT_URL,
+        access_key_id=access_key,
+        secret_access_key=secret_key,
+        bucket=settings_obj.S3_BUCKET_REPORTS,
+        region=settings_obj.S3_REGION,
+        addressing_style=settings_obj.S3_ADDRESSING_STYLE,
+        verify_tls=settings_obj.S3_VERIFY_TLS,
+    )
+
+
 def build_scanner_client(settings_obj=settings) -> ScannerClient:
     """The scanner the relay admits and uploads through.
 
     The fake is reachable only through the explicit opt-in (or a vendor naming
     it); production settings reject both before this runs. Everything else is
     the mTLS HTTP client, which requires the endpoint and certificate files
-    the settings validator enforces for any non-off mode.
+    the settings validator enforces for any non-off mode — plus the report
+    verification material: the Ed25519 public key and a read-only path to the
+    reports bucket, without which a report cannot be trusted and the client
+    is not built.
     """
     if settings_obj.SCANNER_ALLOW_FAKE or settings_obj.SCANNER_VENDOR.lower() in {
         "fake",
@@ -113,6 +191,8 @@ def build_scanner_client(settings_obj=settings) -> ScannerClient:
         cert_file=settings_obj.SCANNER_MTLS_CERT_FILE,
         key_file=settings_obj.SCANNER_MTLS_KEY_FILE,
         ca_file=settings_obj.SCANNER_MTLS_CA_FILE,
+        report_public_key=load_report_public_key(settings_obj),
+        report_reader=build_report_reader(settings_obj),
     )
 
 

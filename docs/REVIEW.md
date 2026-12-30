@@ -2022,3 +2022,26 @@ The suite also pins what the adapter promises and the marketplace's safety argum
 The lying-client section covers the guards no honest mock can provoke: a stored size that disagrees with the file sent, a copy that disagrees with its source, a network that dies mid-request, and the upload extras (forced `octet-stream`, configured server-side encryption).
 
 Suite after the phase: 909 passed, 16 skipped, 0 failed. `moto==5.2.7` joins the test-tooling block of `requirements.txt`; the test endpoint is registered with moto through `MOTO_S3_CUSTOM_ENDPOINTS` so a misrouted request can never reach the network.
+
+---
+
+## Phase 14 — Signed-report verification wired
+
+ADR 0044. The scanner report verifier existed, was tested, and was connected to nothing: the relay applied verdicts from reports that were never signed-checked, and the HTTP client's `fetch_report` fetched a `/scan-jobs/{id}/report` endpoint that the checked-in OpenAPI contract does not define — the contract is pull-based, and the report bytes live in the private reports bucket, named by the job status. Against any contract-conformant scanner the old code would have 404'd; against a non-conformant one it would have trusted unsigned bytes.
+
+### What was wired
+
+- `HttpScannerClient.fetch_report(job)` now follows the contract: status GET (state, verdict, `report_ref`, `report_sha256`) → `ReportObjectReader.read(report_ref)` → `verify_scanner_report` (digest against the status, canonical JSON, Ed25519 signature, strict schema, job/submission identity, binary hash and size, verdict against the status) → the port's `ScannerReport`. The port method takes the `ScanJob` because the verification binds the report to *this* job's submission and binary; a report alone cannot be checked against them.
+- `S3ReportObjectReader` (`app/infrastructure/storage/`): read-only access to `S3_BUCKET_REPORTS`. The reports bucket belongs to the scanner environment — the scanner writes, the marketplace reads with a read-only identity and never signs or writes. References are charset-checked before they become keys (the contract's charset); objects are bounded (4 MiB + 1) before they are buffered. The reader's public surface is exactly `read` — pinned by a test, because a write-capable identity there could forge verdicts.
+- `scan_context` loads `SCANNER_REPORT_PUBLIC_KEY` (a PEM file path, mounted like the mTLS material) at startup and refuses anything that is not an Ed25519 public key. The settings validator now rejects an active mode without the key (`SCANNER_ALLOW_FAKE` is the only exemption; production rejects the fake outright) and requires the three bucket names to be distinct.
+- The orchestrator keeps the baseline `StrictReportVerifier` as a second independent check against the job it is about to act on — and as the only verification the fake-scanner path has. A failure at either layer raises into the existing fail-closed boundary: the job fails, the verdict is never applied.
+- Dead surface removed with the port rework: `ScannerClient.submit` and `ScannerSubmission` (the legacy metadata-only submission whose orchestrator caller died in phase 12). `ScanJob.submit` stays — the entity keeps its rolling-upgrade readability, deliberately and tested.
+
+### Tests
+
+- `tests/integration/test_http_scanner_report_verification.py` — the trust chain through the adapter with real Ed25519 keys, canonically-signed reports, `httpx.MockTransport` for the scanner API (a custom transport short-circuits httpx's SSL setup, so the mTLS files are never opened) and an in-memory reports store. The happy path returns a port report with every field bound correctly; every refusal mode raises: tampered signature, status digest that lies, verdict contradicting the status, binary that is not the one scanned, report bound to another job or submission, non-canonical JSON, a fetch before completion, a missing report object, an unsubmitted job.
+- `tests/unit/test_s3_report_reader.py` — moto-backed: reads, missing objects, the size bound, reference charset (including the deliberate non-refusals: `../`-shaped references are flat S3 keys, not traversals), and the public-surface pin.
+- `test_scan_worker_context.py` — key loading (valid, missing, wrong-type), the reports reader's bucket and identity fallback, and the http client's new required material.
+- `test_auth_policy_config.py` — the key requirement in active modes, the fake exemption, and bucket distinctness.
+
+Suite after the phase: 941 passed, 16 skipped, 0 failed.

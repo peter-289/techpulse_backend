@@ -22,11 +22,6 @@ class ScanRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class ScannerSubmission:
-    scanner_job_id: str
-
-
-@dataclass(frozen=True, slots=True)
 class ScannerAdmission:
     scanner_job_id: str
     accepted: bool = True
@@ -56,11 +51,32 @@ class ScannerReport:
 
 
 class ScannerClient(Protocol):
-    async def submit(self, request: ScanRequest) -> ScannerSubmission: ...
-
     async def poll(self, scanner_job_id: str) -> str: ...
 
-    async def fetch_report(self, scanner_job_id: str) -> ScannerReport: ...
+    async def fetch_report(self, job: ScanJob) -> ScannerReport:
+        """The report for a completed job, bound to it.
+
+        The scanner API carries no report endpoint: the status response names
+        the report object and its digest, and the signed bytes are read from
+        the private reports store and verified against the job before they are
+        returned (the OpenAPI contract's "verifies its hash, schema, signature,
+        and binary hash before applying a verdict"). The job is part of the
+        contract because the verification binds the report to *this* job's
+        submission and binary — a report alone cannot be checked against them.
+        """
+        ...
+
+
+class ReportObjectReader(Protocol):
+    """Reads signed scanner reports from the private reports store.
+
+    The reports bucket belongs to the scanner environment: the scanner writes,
+    the marketplace reads with a read-only identity and never signs, writes,
+    or touches the artifact buckets. Synchronous by design, like the storage
+    ports; callers wrap it with ``asyncio.to_thread``.
+    """
+
+    def read(self, report_ref: str) -> bytes: ...
 
 
 class ScannerRelayClient(Protocol):
