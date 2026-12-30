@@ -168,6 +168,66 @@ services:
     stop_grace_period: 30s
     logging: *default-logging
 
+  # Scanner orchestration worker. The real scanner client is configured in the
+  # scanning module; this process never parses artifact contents.
+  scanning-worker:
+    <<: *backend-image
+    container_name: techpulse-scanning-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    entrypoint: ["arq", "app.workers.scanning_worker.WorkerSettings"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    stop_grace_period: 30s
+    logging: *default-logging
+
+  # Relay and control pools are separate so scanner polling cannot consume
+  # transfer capacity. PostgreSQL remains authoritative for claims and leases.
+  scanning-transfer-worker:
+    <<: *backend-image
+    container_name: techpulse-scanning-transfer-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      WORKER_POOL: transfer
+    entrypoint: ["arq", "app.workers.scanning_worker.TransferWorkerSettings"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    stop_grace_period: 60s
+    logging: *default-logging
+
+  scanning-control-worker:
+    <<: *backend-image
+    container_name: techpulse-scanning-control-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      WORKER_POOL: control
+    entrypoint: ["arq", "app.workers.scanning_worker.ControlWorkerSettings"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    stop_grace_period: 45s
+    logging: *default-logging
+
 
   # ---------------------------------------------------------------------
   # Local development only. Behind the `dev` profile, so `docker compose up`
@@ -184,9 +244,32 @@ services:
       - "${MAILHOG_UI_HOST_PORT:-8025}:8025"
     logging: *default-logging
 
-  # Local development only, behind the `dev` profile. The password is read
-  # from the root .env and is never committed; a value committed here before
-  # was leaked into git history at 241f483.
+   # Local development only, behind the `dev` profile. The password is read
+   # from the root .env and is never committed; a value committed here before
+   # was leaked into git history at 241f483.
+
+  # Local S3-compatible object storage for artifact lifecycle development.
+  # Production uses managed RustFS/S3 and does not enable this profile.
+  rustfs:
+    image: rustfs/rustfs:1.0.0-alpha.77
+    container_name: techpulse-rustfs
+    restart: unless-stopped
+    profiles: ["dev"]
+    command: ["rustfs", "/data", "--address", ":9000", "--console-address", ":9001"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-techpulse}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-techpulse-dev-secret}
+    ports:
+      - "${S3_HOST_PORT:-9000}:9000"
+      - "${S3_CONSOLE_HOST_PORT:-9001}:9001"
+    volumes:
+      - rustfs_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
 
 
 volumes:
@@ -194,3 +277,4 @@ volumes:
   redis_data:
   api_storage:
   api_logs:
+  rustfs_data:

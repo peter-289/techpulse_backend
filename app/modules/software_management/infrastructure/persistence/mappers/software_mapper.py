@@ -39,13 +39,13 @@ from app.modules.software_management.domain.value_objects.value_objects import (
 def _artifact_status(raw: str | None) -> ArtifactStatus:
     """Coerce a persisted status string to ``ArtifactStatus``.
 
-    Unknown or missing values fall back to ACTIVE so a row written by an older
-    release is still readable.
+    Unknown or missing values fail closed as SCAN_FAILED rather than making an
+    unrecognized row downloadable.
     """
     try:
         return ArtifactStatus((raw or ArtifactStatus.ACTIVE.value).lower())
     except ValueError:
-        return ArtifactStatus.ACTIVE
+        return ArtifactStatus.SCAN_FAILED
 
 
 def _version_status(raw: str | None) -> VersionStatus:
@@ -84,6 +84,19 @@ def _artifact_to_entity(model: SoftwareArtifactModel, version_id: str) -> Artifa
         filename=model.file_name,
         status=_artifact_status(model.status),
         quarantine_reason=model.quarantine_reason,
+        scan_provider=getattr(model, "scan_provider", None),
+        scan_reference=getattr(model, "scan_reference", None),
+        scan_completed_at=getattr(model, "scan_completed_at", None),
+        scan_job_id=(
+            model.scan_job_id
+            if isinstance(getattr(model, "scan_job_id", None), UUID)
+            else (
+                UUID(model.scan_job_id)
+                if getattr(model, "scan_job_id", None)
+                else None
+            )
+        ),
+        promoted_at=getattr(model, "promoted_at", None),
         created_at=model.created_at,
         updated_at=model.updated_at,
     )
@@ -154,6 +167,8 @@ def _artifact_to_model(entity: Artifact) -> SoftwareArtifactModel:
         file_name=entity.filename,
         status=entity.status.name,
         quarantine_reason=entity.quarantine_reason,
+        scan_job_id=str(entity.scan_job_id) if entity.scan_job_id else None,
+        promoted_at=entity.promoted_at,
         created_at=entity.created_at,
         updated_at=entity.updated_at,
     )

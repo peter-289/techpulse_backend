@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol, runtime_checkable
 
-
 #: The path of the route that serves a signed artifact.
 #:
 #: It lives here rather than beside either of the two things that have to agree

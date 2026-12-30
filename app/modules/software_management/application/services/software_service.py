@@ -4,8 +4,11 @@ import asyncio
 import logging
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState
+from app.modules.scanning.infrastructure.repository import ScanJobRepository
 from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
 from app.modules.software_management.application.services.category_service import (
     CategoryService,
@@ -23,18 +26,22 @@ from app.modules.software_management.domain.exceptions import (
     SoftwareDomainError,
     SoftwareNotFoundError,
 )
-from app.modules.software_management.domain.ports.artifact_stager import ArtifactUpload
+from app.modules.software_management.domain.ports.artifact_stager import (
+    ArtifactStreamUpload,
+    ArtifactUpload,
+)
 from app.modules.software_management.domain.ports.download_signer import (
     SignedDownloadUrl,
 )
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
-from app.modules.software_management.domain.ports.storage import Storage
+from app.modules.software_management.domain.ports.storage import Storage, StorageError
 from app.modules.software_management.domain.ports.unit_of_work import (
     SoftwareManagementUnitOfWork,
 )
 from app.modules.software_management.domain.value_objects import (
+    ArtifactBrowserItem,
     OwnedSoftwareCard,
     SemVer,
 )
@@ -63,12 +70,16 @@ class SoftwareService:
         unit_of_work: SoftwareManagementUnitOfWork | None = None,
         category_service: CategoryService | None = None,
         event_publisher: DomainEventPublisher | None = None,
+        scan_job_repository: ScanJobRepository | None = None,
+        upload_max_size_bytes: int = MAX_ARTIFACT_BYTES,
     ) -> None:
         self._download_service = download_service
         self._storage = storage
         self._uow = unit_of_work
         self._category_service = category_service
         self._event_publisher = event_publisher
+        self._scan_job_repository = scan_job_repository
+        self._upload_max_size_bytes = upload_max_size_bytes
 
     @property
     def repository(self):
@@ -151,6 +162,28 @@ class SoftwareService:
         async with self._uow.read_only():
             return await self._uow.software_repo.summary_owned(user_id)
 
+    async def list_artifacts(
+        self,
+        *,
+        user_id: UUID,
+        limit: int = 50,
+        software_id: UUID | None = None,
+        version_id: UUID | None = None,
+        artifact_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> list[ArtifactBrowserItem]:
+        async with self._uow.read_only():
+            return await self._uow.software_repo.list_artifacts(
+                viewer_id=user_id,
+                limit=limit,
+                software_id=software_id,
+                version_id=version_id,
+                artifact_id=artifact_id,
+                status=status,
+                search=search,
+            )
+
     async def get(self, software_id: UUID) -> Software:
         """Load a software aggregate by id.
 
@@ -200,14 +233,14 @@ class SoftwareService:
         visibility: SoftwareVisibility,
         price_cents: int = 0,
         currency: str = "KES",
-        artifacts: Sequence[ArtifactUpload],
+        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
         release_notes: str = "",
     ) -> tuple[Software, Version]:
-        """Create a software package together with its first version.
+        """Create a software package and queue every artifact for scanning.
 
-        The version is published immediately when every artifact comes back from
-        storage in the ACTIVE state, so a first upload does not need a separate
-        publish call.
+        Upload commits quarantine metadata and durable scan jobs in one
+        transaction. Publication is never performed by the upload request; only
+        the verified scan/promotion flow may activate an artifact.
 
         Returns:
             The new aggregate and the version created alongside it.
@@ -255,7 +288,7 @@ class SoftwareService:
         user_id: UUID,
         version_number: str,
         release_notes: str,
-        artifacts: Sequence[ArtifactUpload],
+        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
         is_admin: bool = False,
     ) -> Version:
         uploads = tuple(artifacts)
@@ -289,7 +322,7 @@ class SoftwareService:
         *,
         software: Software,
         version: Version,
-        artifacts: Sequence[ArtifactUpload],
+        artifacts: Sequence[ArtifactUpload | ArtifactStreamUpload],
     ) -> tuple[Software, Version]:
         """Store the files, attach them to the aggregate, and commit.
 
@@ -300,6 +333,7 @@ class SoftwareService:
         """
         stored_keys: list[str] = []
         committed = False
+        total_bytes = 0
         try:
             for uploaded in artifacts:
                 artifact = await self._process_artifact(
@@ -308,12 +342,22 @@ class SoftwareService:
                     uploaded=uploaded,
                     stored_keys=stored_keys,
                 )
+                total_bytes += artifact.size_bytes
+                if total_bytes >= MAX_VERSION_BYTES:
+                    raise SoftwareDomainError("Combined artifacts size too large.")
                 software.add_artifact_to_version(version=version, artifact=artifact)
 
             software.add_version(version)
 
             async with self._uow:
                 await self._uow.software_repo.save(software)
+                if self._scan_job_repository is not None:
+                    for artifact in version.artifacts:
+                        await self._enqueue_scan_job(
+                            software=software,
+                            version=version,
+                            artifact=artifact,
+                        )
             committed = True
         except BaseException:
             if not committed:
@@ -325,6 +369,52 @@ class SoftwareService:
         # are only true in memory, and a rollback would take them back.
         await self._dispatch_events(software)
         return software, version
+
+    async def _enqueue_scan_job(
+        self, *, software: Software, version: Version, artifact: Artifact
+    ) -> ScanJob:
+        """Create the durable relay job in the artifact transaction."""
+        expected_etag: str | None = None
+        stat = getattr(self._storage, "stat", None)
+        if stat is not None:
+            stored = await asyncio.to_thread(stat, storage_key=artifact.storage_key)
+            expected_etag = getattr(stored, "etag", None)
+        now = datetime.now(UTC)
+        job = ScanJob(
+            id=uuid4(),
+            artifact_id=artifact.id,
+            version_id=version.id,
+            software_id=software.id,
+            attempt=1,
+            idempotency_key=f"{artifact.id}:1",
+            object_key=artifact.storage_key,
+            expected_sha256=artifact.sha256,
+            expected_size=artifact.size_bytes,
+            expected_etag=expected_etag,
+            platform="linux",
+            declared_filename=artifact.filename,
+            priority=0,
+            state=ScanJobState.QUEUED,
+            scanner_job_id=None,
+            submitted_at=None,
+            last_polled_at=None,
+            next_poll_at=None,
+            completed_at=None,
+            verdict=None,
+            risk_score=None,
+            report_ref=None,
+            report_sha256=None,
+            scanner_version=None,
+            rules_version=None,
+            model_version=None,
+            error_code=None,
+            error_detail=None,
+            promoted_at=None,
+            created_at=now,
+            updated_at=now,
+        )
+        await self._scan_job_repository.add(job)
+        return job
 
     async def update_pricing(
         self,
@@ -541,7 +631,7 @@ class SoftwareService:
         *,
         version: Version,
         software: Software,
-        uploaded: ArtifactUpload,
+        uploaded: ArtifactUpload | ArtifactStreamUpload,
         stored_keys: list[str],
     ) -> Artifact:
         filename = self._sanitize_filename(uploaded.filename)
@@ -553,16 +643,37 @@ class SoftwareService:
         storage_key = f"software/{software.id}/versions/{version.id}/{artifact_id}"
 
         stored_keys.append(storage_key)
-        await asyncio.to_thread(
-            self._storage.save, storage_key=storage_key, source_path=uploaded.temp_path
-        )
+        if isinstance(uploaded, ArtifactStreamUpload):
+            try:
+                stored = await asyncio.to_thread(
+                    self._storage.save_stream,
+                    storage_key=storage_key,
+                    source=uploaded.stream,
+                    max_size_bytes=self._upload_max_size_bytes,
+                )
+            except StorageError as exc:
+                raise SoftwareDomainError(
+                    "Uploaded artifact could not be stored."
+                ) from exc
+            artifact_sha256 = stored.sha256
+            artifact_size = stored.size_bytes
+        else:
+            await asyncio.to_thread(
+                self._storage.save,
+                storage_key=storage_key,
+                source_path=uploaded.temp_path,
+            )
+            artifact_sha256 = uploaded.sha256
+            artifact_size = uploaded.size_bytes
+        if not artifact_sha256:
+            raise SoftwareDomainError("Storage did not return an artifact checksum.")
 
         artifact = Artifact(
             id=artifact_id,
             version_id=version.id,
             storage_key=storage_key,
-            sha256=uploaded.sha256,
-            size_bytes=uploaded.size_bytes,
+            sha256=artifact_sha256,
+            size_bytes=artifact_size,
             mime_type=content_type,
             filename=filename,
             status=ArtifactStatus.SCAN_PENDING,
@@ -581,10 +692,9 @@ class SoftwareService:
             except Exception:
                 logger.info("Failed to cleanup artifact %s", storage_key)
 
-    @classmethod
     def _validate_uploads(
-        cls, uploads: Sequence[ArtifactUpload]
-    ) -> tuple[ArtifactUpload, ...]:
+        self, uploads: Sequence[ArtifactUpload | ArtifactStreamUpload]
+    ) -> tuple[ArtifactUpload | ArtifactStreamUpload, ...]:
         """Validate artifacts uploads"""
         uploads = tuple(uploads)
         if not uploads:
@@ -598,23 +708,29 @@ class SoftwareService:
         total_bytes = 0
 
         for upload in uploads:
-            if upload.size_bytes <= 0:
-                raise SoftwareDomainError("Uploaded file is empty.")
-            if upload.size_bytes >= MAX_ARTIFACT_BYTES:
-                raise SoftwareDomainError("Uploaded file too large.")
-            total_bytes += upload.size_bytes
+            if isinstance(upload, ArtifactStreamUpload):
+                # Size is bounded by the storage adapter while it consumes the
+                # request stream; no route-level staging read is required.
+                upload_size = 0
+            else:
+                if upload.size_bytes <= 0:
+                    raise SoftwareDomainError("Uploaded file is empty.")
+                if upload.size_bytes >= self._upload_max_size_bytes:
+                    raise SoftwareDomainError("Uploaded file too large.")
+                upload_size = upload.size_bytes
+            total_bytes += upload_size
 
-            name_key = cls._sanitize_filename(upload.filename).casefold()
+            name_key = self._sanitize_filename(upload.filename).casefold()
             if name_key in seen_names:
                 raise SoftwareDomainError(
                     "Artifacts filenames must be unique within a version."
                 )
             seen_names.add(name_key)
 
-            if total_bytes >= MAX_VERSION_BYTES:
-                raise SoftwareDomainError("Combined artifacts size too large.")
+        if total_bytes >= MAX_VERSION_BYTES:
+            raise SoftwareDomainError("Combined artifacts size too large.")
 
-            return uploads
+        return uploads
 
     @staticmethod
     def _validate_content_type(content_type: str) -> None:

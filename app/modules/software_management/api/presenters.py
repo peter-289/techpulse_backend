@@ -15,6 +15,21 @@ from uuid import UUID
 
 from app.modules.software_management.domain.entities.software import Software
 from app.modules.software_management.domain.entities.version import Version
+
+_ARTIFACT_STATUS_MESSAGES = {
+    "scan_pending": "Pending scan",
+    "scanning": "Scanning",
+    "blocked_suspicious": "Needs review",
+    "rejected_malicious": "Rejected",
+    "scan_failed": "Scan failed, try again",
+    "active": "Available",
+    "quarantined": "Unavailable",
+    "deleted": "Unavailable",
+}
+
+
+def artifact_status_message(status: str) -> str:
+    return _ARTIFACT_STATUS_MESSAGES.get(status, "Unavailable")
 from app.modules.software_management.schema.software_schema import (
     ArtifactResponse,
     SoftwareRead,
@@ -78,6 +93,7 @@ def version_item(version: Version) -> SoftwareVersionRead:
                 sha256=artifact.sha256,
                 content_type=artifact.mime_type,
                 status=artifact.status.value,
+                status_message=artifact_status_message(artifact.status.value),
             )
             for artifact in version.artifacts
         ],

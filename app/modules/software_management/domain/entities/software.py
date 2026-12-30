@@ -319,9 +319,12 @@ class Software(AggregateRoot):
         scanning is outstanding. Publication remains guarded by Version.publish,
         which requires every attached artifact to be ACTIVE.
         """
-        if artifact.status in {ArtifactStatus.DELETED, ArtifactStatus.UPLOADING}:
+        if artifact.status in {
+            ArtifactStatus.DELETED,
+            ArtifactStatus.QUARANTINED,
+        }:
             raise InvalidStateTransitionError(
-                "Deleted or uploading artifacts cannot be attached."
+                "Deleted or quarantined artifacts cannot be attached."
             )
         if version.software_id != self.id:
             raise InvalidStateTransitionError(

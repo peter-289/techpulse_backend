@@ -16,25 +16,14 @@ from fastapi import (
     status,
 )
 from fastapi.responses import RedirectResponse, StreamingResponse
-from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
-from app.infrastructure.database.models.software import (
-    SoftwareArtifactModel,
-    SoftwareModel,
-    SoftwareVersionModel,
-)
 from app.modules.security.abuse_protection import AbuseProtection
-from app.modules.security.application.services.scan_report_service import (
-    record_upload_scan_reports,
-)
 from app.modules.security.dependencies import (
     CurrentUser,
     get_abuse_protection,
     get_current_user,
 )
-from app.modules.shared.dependencies import get_db
 from app.modules.shared.enums import SoftwareVisibility
 from app.modules.software_management.api.errors import http_error
 from app.modules.software_management.api.presenters import software_item, version_item
@@ -48,17 +37,17 @@ from app.modules.software_management.application.services.software_service impor
     SoftwareService,
 )
 from app.modules.software_management.dependencies import (
-    get_artifact_stager,
     get_category_service,
     get_download_service,
     get_software_service,
-    upload_limits,
 )
 from app.modules.software_management.domain.exceptions import (
     SoftwareAccessDeniedError,
     SoftwareDomainError,
 )
-from app.modules.software_management.domain.ports.artifact_stager import ArtifactStager
+from app.modules.software_management.domain.ports.artifact_stager import (
+    ArtifactStreamUpload,
+)
 from app.modules.software_management.domain.ports.download_signer import (
     SIGNED_DOWNLOAD_ROUTE,
 )
@@ -113,64 +102,37 @@ async def list_artifacts(
     version_id: UUID | None = Query(None),
     status: str | None = Query(None, max_length=32),
     search: str | None = Query(None, max_length=120),
-    session: AsyncSession = Depends(get_db),
+    service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> list[ArtifactBrowserResponse]:
-    statement = (
-        select(SoftwareArtifactModel, SoftwareVersionModel, SoftwareModel)
-        .join(
-            SoftwareVersionModel,
-            SoftwareVersionModel.id == SoftwareArtifactModel.version_id,
-        )
-        .join(SoftwareModel, SoftwareModel.id == SoftwareVersionModel.software_id)
-        .where(
-            SoftwareArtifactModel.status != "DELETED",
-            or_(
-                SoftwareModel.owner_id == str(current_user.user_id),
-                SoftwareModel.visibility == SoftwareVisibility.PUBLIC,
-            ),
-        )
-        .order_by(SoftwareArtifactModel.created_at.desc())
-        .limit(limit)
+    items = await service.list_artifacts(
+        user_id=current_user.user_id,
+        limit=limit,
+        software_id=software_id,
+        version_id=version_id,
+        status=status,
+        search=search,
     )
-    if software_id is not None:
-        statement = statement.where(SoftwareModel.id == str(software_id))
-    if version_id is not None:
-        statement = statement.where(SoftwareVersionModel.id == str(version_id))
-    if status:
-        statement = statement.where(SoftwareArtifactModel.status == status.upper())
-    if search:
-        pattern = f"%{search.strip()}%"
-        statement = statement.where(
-            or_(
-                SoftwareArtifactModel.file_name.ilike(pattern),
-                SoftwareModel.name.ilike(pattern),
-            )
-        )
-
-    result = await session.execute(statement)
     return [
         ArtifactBrowserResponse(
-            id=artifact.id,
-            artifact_id=artifact.id,
-            software_id=software.id,
-            software_name=software.name,
-            version_id=version.id,
-            version=version.version,
-            filename=artifact.file_name,
-            file_name=artifact.file_name,
-            size_bytes=artifact.size_bytes,
-            sha256=artifact.file_hash,
-            content_type=artifact.content_type,
-            status=artifact.status.lower(),
-            scan_status="completed"
-            if artifact.status.upper() in {"ACTIVE", "QUARANTINED"}
-            else "queued",
-            quarantine_reason=artifact.quarantine_reason,
-            created_at=artifact.created_at,
-            updated_at=artifact.updated_at,
+            id=item.artifact_id,
+            artifact_id=item.artifact_id,
+            software_id=item.software_id,
+            software_name=item.software_name,
+            version_id=item.version_id,
+            version=item.version,
+            filename=item.filename,
+            file_name=item.filename,
+            size_bytes=item.size_bytes,
+            sha256=item.sha256,
+            content_type=item.content_type,
+            status=item.status,
+            scan_status=item.scan_status,
+            quarantine_reason=item.quarantine_reason,
+            created_at=item.created_at,
+            updated_at=item.updated_at,
         )
-        for artifact, version, software in result.all()
+        for item in items
     ]
 
 
@@ -226,18 +188,15 @@ async def upload_software_package(
     release_notes: str = Form(""),
     target_platform: str = Form("linux"),
     files: list[UploadFile] = File(...),
-    stager: ArtifactStager = Depends(get_artifact_stager),
     service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
 ) -> SoftwareUploadResponse:
     _validate_target_platform(target_platform)
     uploads = [
-        stager.stage(
-            file.file,
-            file.filename or "package.bin",
+        ArtifactStreamUpload(
+            stream=file.file,
+            filename=file.filename or "package.bin",
             content_type=file.content_type,
-            limits=upload_limits,
         )
         for file in files
     ]
@@ -256,17 +215,6 @@ async def upload_software_package(
         )
     except SoftwareDomainError as exc:
         raise http_error(exc) from exc
-    finally:
-        for uploaded in uploads:
-            stager.discard(uploaded)
-
-    await record_upload_scan_reports(
-        session,
-        software_id=software.id,
-        version_id=created_version.id,
-        artifacts=list(created_version.artifacts),
-    )
-
     return SoftwareUploadResponse(
         software_id=str(software.id),
         version_id=str(created_version.id),
@@ -315,18 +263,15 @@ async def upload_version(
     release_notes: str = Form(""),
     target_platform: str = Form("linux"),
     files: list[UploadFile] = File(...),
-    stager: ArtifactStager = Depends(get_artifact_stager),
     service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
 ) -> SoftwareVersionRead:
     _validate_target_platform(target_platform)
     uploads = [
-        stager.stage(
-            file.file,
-            file.filename or "package.bin",
+        ArtifactStreamUpload(
+            stream=file.file,
+            filename=file.filename or "package.bin",
             content_type=file.content_type,
-            limits=upload_limits,
         )
         for file in files
     ]
@@ -341,15 +286,6 @@ async def upload_version(
         )
     except SoftwareDomainError as exc:
         raise http_error(exc) from exc
-    finally:
-        for uploaded in uploads:
-            stager.discard(uploaded)
-    await record_upload_scan_reports(
-        session,
-        software_id=created_version.software_id,
-        version_id=created_version.id,
-        artifacts=list(created_version.artifacts),
-    )
     return version_item(created_version)
 
 
@@ -497,6 +433,14 @@ async def list_version_artifacts(
             sha256=artifact.sha256,
             content_type=artifact.mime_type,
             status=artifact.status.value,
+            status_message={
+                "scan_pending": "Pending scan",
+                "scanning": "Scanning",
+                "blocked_suspicious": "Needs review",
+                "rejected_malicious": "Rejected",
+                "scan_failed": "Scan failed, try again",
+                "active": "Available",
+            }.get(artifact.status.value, "Unavailable"),
         )
         for artifact in target_version.artifacts
     ]
@@ -536,7 +480,7 @@ async def download_version(
     version: str,
     request: Request,
     abuse_protection: AbuseProtection = Depends(get_abuse_protection),
-    service: DownloadService = Depends(get_download_service),
+    service: SoftwareService = Depends(get_software_service),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> RedirectResponse:
     try:
@@ -544,7 +488,7 @@ async def download_version(
         ip = abuse_protection.get_client_ip(request=request)
 
         await abuse_protection.guard_download(ip=ip)
-        url = await service.create_download_url(
+        url = await service.download_url(
             software_id=software_id,
             version_number=version,
             user_id=current_user.user_id,

@@ -13,9 +13,7 @@ from .events import (
         VersionRemovedEvent,
         VersionRevokedEvent,
         VersionArchivedEvent,
-        MalwareScanRequestedEvent,
-        MalwareScanSuccessEvent,
-        MalwareScanFailedEvent,
+        ArtifactStatusChangedEvent,
         ArtifactAddedToVersion,
         ArtifactRemovedFromVersion,
 )
@@ -35,9 +33,7 @@ __all__ = [
            "VersionRemovedEvent",
            "VersionRevokedEvent",
            "VersionArchivedEvent",
-           "MalwareScanRequestedEvent",
-           "MalwareScanSuccessEvent",
-           "MalwareScanFailedEvent",
+           "ArtifactStatusChangedEvent",
            "ArtifactAddedToVersion",
            "ArtifactRemovedFromVersion",
 ]

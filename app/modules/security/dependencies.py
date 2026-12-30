@@ -45,6 +45,10 @@ from app.modules.security.token_manager import (
 )
 from app.modules.shared.dependencies import get_redis, get_unit_of_work
 from app.modules.shared.enums import RoleEnum
+from app.modules.scanning.infrastructure.repository import ScanJobRepository
+from app.modules.security.application.services.scan_query_service import (
+    SecurityScanQueryService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +232,15 @@ def _get_abuse_protection(redis_client: Redis | None) -> AbuseProtection:
 
 def get_abuse_protection(redis_client=Depends(get_redis)) -> AbuseProtection:
     return _get_abuse_protection(redis_client)
+
+
+def get_security_scan_query_service(
+    unit_of_work: UnitOfWork = Depends(get_unit_of_work),
+) -> SecurityScanQueryService:
+    return SecurityScanQueryService(
+        software_repository=unit_of_work.software_repo,
+        scan_job_repository=ScanJobRepository(unit_of_work.session),
+    )
 
 
 # === ALERT THRESHOLDS ===

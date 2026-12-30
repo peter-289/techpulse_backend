@@ -13,12 +13,23 @@ from sqlalchemy.orm import selectinload
 from app.modules.software_management.domain.ports.repositories.software_repository import ISoftwareRepository
 from app.modules.software_management.domain.entities.software import Software
 from app.modules.software_management.domain.value_objects import SoftwareCard, OwnedSoftwareCard
-from app.modules.software_management.domain.exceptions import RepositoryUnavailableError, SoftwareNotFoundError
+from app.modules.software_management.domain.value_objects import ArtifactBrowserItem
+from app.modules.software_management.domain.exceptions import (
+    RepositoryConflictError,
+    RepositoryUnavailableError,
+    SoftwareNotFoundError,
+)
+from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.infrastructure.persistence.mappers.software_mapper import (
     software_to_entity,
     software_to_model,
 )
-from app.infrastructure.database.models.software import SoftwareModel, SoftwareVersionModel
+from app.infrastructure.database.models.software import (
+    SoftwareArtifactModel,
+    SoftwareModel,
+    SoftwareVersionModel,
+)
+from app.infrastructure.database.models.scan_job import ScanJobModel
 from app.modules.shared.enums import SoftwareStatus, SoftwareVisibility, VersionStatus
 
 # Logger setup
@@ -48,6 +59,95 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
         """
         return False
 
+    async def list_artifacts(
+        self,
+        *,
+        viewer_id: UUID,
+        limit: int = 50,
+        software_id: UUID | None = None,
+        version_id: UUID | None = None,
+        artifact_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> list[ArtifactBrowserItem]:
+        """List visible artifacts with the latest durable scan state."""
+        latest_scan_state = (
+            select(ScanJobModel.state)
+            .where(ScanJobModel.artifact_id == SoftwareArtifactModel.id)
+            .order_by(ScanJobModel.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        stmt = (
+            select(
+                SoftwareArtifactModel,
+                SoftwareVersionModel,
+                SoftwareModel,
+                latest_scan_state,
+            )
+            .join(
+                SoftwareVersionModel,
+                SoftwareVersionModel.id == SoftwareArtifactModel.version_id,
+            )
+            .join(SoftwareModel, SoftwareModel.id == SoftwareVersionModel.software_id)
+            .where(
+                SoftwareArtifactModel.status != "DELETED",
+                or_(
+                    SoftwareModel.owner_id == str(viewer_id),
+                    SoftwareModel.visibility == SoftwareVisibility.PUBLIC,
+                ),
+            )
+            .order_by(SoftwareArtifactModel.created_at.desc())
+            .limit(limit)
+        )
+        if software_id is not None:
+            stmt = stmt.where(SoftwareModel.id == str(software_id))
+        if version_id is not None:
+            stmt = stmt.where(SoftwareVersionModel.id == str(version_id))
+        if artifact_id is not None:
+            stmt = stmt.where(SoftwareArtifactModel.id == str(artifact_id))
+        if status:
+            stmt = stmt.where(SoftwareArtifactModel.status == status.upper())
+        if search:
+            pattern = f"%{search.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    SoftwareArtifactModel.file_name.ilike(pattern),
+                    SoftwareModel.name.ilike(pattern),
+                )
+            )
+        try:
+            result = await self.session.execute(stmt)
+            items = []
+            for artifact, version, software, scan_state in result.all():
+                items.append(
+                    ArtifactBrowserItem(
+                        artifact_id=UUID(artifact.id),
+                        software_id=UUID(software.id),
+                        software_name=software.name,
+                        version_id=UUID(version.id),
+                        version=version.version,
+                        filename=artifact.file_name,
+                        size_bytes=artifact.size_bytes,
+                        sha256=artifact.file_hash,
+                        content_type=artifact.content_type,
+                        status=artifact.status.lower(),
+                        scan_status=scan_state
+                        or {
+                            "active": "completed",
+                            "quarantined": "completed",
+                        }.get(artifact.status.lower(), "queued"),
+                        quarantine_reason=artifact.quarantine_reason,
+                        created_at=artifact.created_at,
+                        updated_at=artifact.updated_at,
+                    )
+                )
+            return items
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to list artifact projections."
+            ) from exc
+
 
     # ─── Single item operations ───
     async def get(self, software_id: UUID) -> Software | None:
@@ -68,6 +168,58 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
         except SQLAlchemyError as e:
             logger.error(f"Error constructing query for get: {e}", exc_info=False)
             raise RepositoryUnavailableError("Failed to retrieve software") from e
+
+    async def get_for_update(self, artifact_id: UUID) -> Software | None:
+        """Load the artifact owner and lock the aggregate rows for a transition."""
+        try:
+            stmt = (
+                select(SoftwareModel)
+                .join(SoftwareVersionModel)
+                .join(SoftwareArtifactModel)
+                .where(SoftwareArtifactModel.id == str(artifact_id))
+                .options(
+                    selectinload(SoftwareModel.versions).selectinload(
+                        SoftwareVersionModel.artifacts
+                    )
+                )
+                .with_for_update()
+            )
+            model = await self.session.scalar(stmt)
+            return software_to_entity(model) if model is not None else None
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to lock artifact aggregate."
+            ) from exc
+
+    async def save_artifact_transition(
+        self, artifact: Artifact, *, expected_status: str
+    ) -> None:
+        """Update only the lifecycle row and reject stale aggregate writes."""
+        stmt = (
+            update(SoftwareArtifactModel)
+            .where(
+                SoftwareArtifactModel.id == str(artifact.id),
+                func.lower(SoftwareArtifactModel.status) == expected_status.lower(),
+            )
+            .values(
+                status=artifact.status.value,
+                quarantine_reason=artifact.quarantine_reason,
+                scan_completed_at=artifact.scan_completed_at,
+                scan_job_id=str(artifact.scan_job_id) if artifact.scan_job_id else None,
+                promoted_at=artifact.promoted_at,
+                updated_at=artifact.updated_at,
+            )
+        )
+        try:
+            result = await self.session.execute(stmt)
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to persist artifact transition."
+            ) from exc
+        if result.rowcount != 1:
+            raise RepositoryConflictError(
+                "Artifact changed concurrently; lifecycle transition was rejected."
+            )
         
     async def save(self, software: Software) -> Software:
         """

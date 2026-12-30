@@ -114,6 +114,10 @@ class RepositoryUnavailableError(SoftwareDomainError):
     """Raised when the repository layer cannot service a domain request."""
 
 
+class RepositoryConflictError(SoftwareDomainError):
+    """Raised when compare-and-set persistence detects a concurrent change."""
+
+
 class CategoryDomainError(SoftwareDomainError):
     """Base class for all category domain exceptions."""
 

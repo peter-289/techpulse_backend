@@ -25,6 +25,19 @@ class ArtifactUpload:
     temp_path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class ArtifactStreamUpload:
+    """Opaque request stream passed directly to quarantine storage.
+
+    Unlike ``ArtifactUpload``, this value never names an application staging
+    file. Storage owns bounded reads, hashing, size enforcement, and cleanup.
+    """
+
+    filename: str
+    content_type: str | None
+    stream: BinaryIO
+
+
 # Backwards-compatible alias used by existing application code.
 UploadedFile = ArtifactUpload
 

@@ -23,7 +23,6 @@ from app.infrastructure.database.unit_of_work import UnitOfWork
 from app.infrastructure.events.logging_event_publisher import (
     LoggingDomainEventPublisher,
 )
-from app.infrastructure.storage.local_artifact_stager import LocalArtifactStager
 from app.modules.shared.container import signer, storage
 from app.modules.shared.dependencies import get_unit_of_work
 from app.modules.software_management.application.services.category_service import (
@@ -35,10 +34,6 @@ from app.modules.software_management.application.services.download_service impor
 from app.modules.software_management.application.services.software_service import (
     SoftwareService,
 )
-from app.modules.software_management.domain.ports.artifact_stager import (
-    ArtifactStager,
-    UploadLimits,
-)
 from app.modules.software_management.domain.ports.download_signer import (
     DownloadSigner,
 )
@@ -46,6 +41,7 @@ from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
 from app.modules.software_management.domain.ports.storage import Storage
+from app.modules.scanning.infrastructure.repository import ScanJobRepository
 
 
 # === GET LOCAL STORAGE ===
@@ -90,26 +86,13 @@ def get_software_service(
     category_service: CategoryService = Depends(get_category_service),
     event_publisher: DomainEventPublisher = Depends(get_event_publisher),
 ) -> SoftwareService:
+    scan_job_repository = ScanJobRepository(unit_of_work.session)
     return SoftwareService(
         download_service=download_service,
         storage=storage,
         unit_of_work=unit_of_work,
         category_service=category_service,
         event_publisher=event_publisher,
+        scan_job_repository=scan_job_repository,
+        upload_max_size_bytes=settings.PACKAGE_UPLOAD_MAX_SIZE_BYTES,
     )
-
-
-# === GET ARTIFACT STAGER ===
-# The upload limit is resolved here, at the composition root, rather than read out
-# of the environment by the code that enforces it. That is what lets the stager
-# take an UploadLimits value object and keeps app.core out of the application
-# layer.
-upload_limits = UploadLimits(
-    max_size_bytes=settings.PACKAGE_UPLOAD_MAX_SIZE_BYTES,
-)
-
-stager = LocalArtifactStager()
-
-
-def get_artifact_stager() -> ArtifactStager:
-    return stager

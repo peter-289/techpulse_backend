@@ -33,6 +33,7 @@ def _artifact(status: ArtifactStatus) -> Artifact:
         mime_type="application/octet-stream",
         filename="artifact.bin",
         status=status,
+        promoted_at=now if status is ArtifactStatus.ACTIVE else None,
         created_at=now,
         updated_at=now,
     )

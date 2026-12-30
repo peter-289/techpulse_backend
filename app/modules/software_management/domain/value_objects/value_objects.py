@@ -60,6 +60,26 @@ class OwnedSoftwareCard:
 
     updated_at: datetime | None = None
     created_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactBrowserItem:
+    """Read projection used by the artifact browser, not an ORM row."""
+
+    artifact_id: UUID
+    software_id: UUID
+    software_name: str
+    version_id: UUID
+    version: str
+    filename: str
+    size_bytes: int
+    sha256: str
+    content_type: str | None
+    status: str
+    scan_status: str
+    quarantine_reason: str | None
+    created_at: datetime
+    updated_at: datetime
    
    
 

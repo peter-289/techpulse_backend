@@ -17,32 +17,6 @@ class SoftwareDomainEvent(DomainEvent):
 
 
 @dataclass(frozen=True, slots=True)
-class MalwareScanRequestedEvent(SoftwareDomainEvent):
-    software_id: UUID
-    version_id: UUID
-    artifact_id: UUID
-    storage_key: str
-    occurred_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class MalwareScanSuccessEvent(SoftwareDomainEvent):
-    """MalwareScan event"""
-    software_id: UUID
-    version_id: UUID
-    artifact_id: UUID
-    occurred_at: datetime
-
-@dataclass(frozen=True, slots=True)
-class MalwareScanFailedEvent(SoftwareDomainEvent):
-    software_id: UUID
-    version_id: UUID
-    artifact_id: UUID
-    reason: str
-    occurred_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
 class ArtifactAddedToVersion(SoftwareDomainEvent):
     software_id: UUID
     version_id: UUID
@@ -148,62 +122,6 @@ class SoftwareRestoredEvent(SoftwareDomainEvent):
     """Software restored."""
     software_id: UUID
 
-
-
-def malware_scan_requested(
-    *,
-    software_id: UUID,
-    version_id: UUID,
-    artifact_id: UUID,
-    storage_key: str,
-    actor_id: UUID | None = None,
-    aggregate_id: UUID | None = None,
-) -> MalwareScanRequestedEvent:
-    return MalwareScanRequestedEvent(
-        actor_id=actor_id or software_id,
-        aggregate_id=aggregate_id or software_id,
-        occurred_at=utc_now(),
-        software_id=software_id,
-        version_id=version_id,
-        artifact_id=artifact_id,
-        storage_key=storage_key,
-    )
-
-
-def malware_scan_success(
-        software_id: UUID, 
-        version_id: UUID, 
-        artifact_id: UUID,
-        actor_id: UUID | None = None,
-        aggregate_id: UUID | None = None,
-        ) -> MalwareScanSuccessEvent:
-    return MalwareScanSuccessEvent(
-        occurred_at=utc_now(),
-        software_id=software_id,
-        version_id=version_id,
-        artifact_id=artifact_id,
-        actor_id=actor_id or software_id,
-        aggregate_id=aggregate_id or software_id,
-    )
-
-
-def malware_scan_failed(
-    software_id: UUID,
-    version_id: UUID,
-    artifact_id: UUID,
-    reason: str,
-    actor_id: UUID | None = None,
-    aggregate_id: UUID | None = None,
-) -> MalwareScanFailedEvent:
-    return MalwareScanFailedEvent(
-        occurred_at=utc_now(),
-        software_id=software_id,
-        version_id=version_id,
-        artifact_id=artifact_id,
-        reason=reason,
-        actor_id=actor_id or software_id,
-        aggregate_id=aggregate_id or software_id,
-    )
 
 
 def version_published(software_id: UUID, version_id: UUID) -> VersionPublishedEvent:

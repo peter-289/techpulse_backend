@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import List, Tuple
 from uuid import UUID
 
-from .search_algorithm import SearchAlgorithm, ScoredSoftware
 from app.modules.software_management.domain.exceptions import RepositoryUnavailableError
+
+from .search_algorithm import ScoredSoftware, SearchAlgorithm
 
 
 class SearchService:
@@ -31,7 +31,7 @@ class SearchService:
         tags: list[str] | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> Tuple[List[ScoredSoftware], int]:
+    ) -> tuple[list[ScoredSoftware], int]:
         """Search and return ``(page, total_ranked)``.
 
         ``total`` is the number of ranked candidates, not a database count, so it

@@ -50,5 +50,10 @@ signer_settings = DownloadUrlSignerSettings(
 )
 
 
-storage = LocalStorage(settings=storage_settings)
+if settings.PACKAGE_STORAGE_BACKEND == "object":
+    from app.infrastructure.storage.s3_storage import S3Storage, S3StorageConfig
+
+    storage = S3Storage(S3StorageConfig.from_settings(settings))
+else:
+    storage = LocalStorage(settings=storage_settings)
 signer = HmacDownloadUrlSigner(settings=signer_settings)

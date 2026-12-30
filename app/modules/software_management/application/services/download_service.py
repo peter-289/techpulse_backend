@@ -6,16 +6,6 @@ from typing import BinaryIO
 from uuid import UUID
 
 from app.exceptions.exceptions import ExternalServiceError
-from app.modules.software_management.domain.ports.unit_of_work import SoftwareManagementUnitOfWork
-from app.modules.software_management.domain.ports.storage import (
-    Storage,
-    StorageFileNotFoundError,
-    StorageReadError,
-    StorageSecurityError,
-    StorageUnavailableError,
-)
-from app.modules.shared.enums import ArtifactStatus
-
 from app.modules.software_management.domain.exceptions import (
     ArtifactNotFoundError,
     ArtifactStorageUnreadableError,
@@ -32,6 +22,16 @@ from app.modules.software_management.domain.ports.download_signer import (
     SignedDownloadUrl,
     TokenRejectionReason,
 )
+from app.modules.software_management.domain.ports.storage import (
+    Storage,
+    StorageFileNotFoundError,
+    StorageReadError,
+    StorageSecurityError,
+    StorageUnavailableError,
+)
+from app.modules.software_management.domain.ports.unit_of_work import (
+    SoftwareManagementUnitOfWork,
+)
 from app.modules.software_management.domain.value_objects import SemVer
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,16 @@ logger = logging.getLogger(__name__)
 class DownloadService:
     """Application service for generating download URLs and recording downloads."""
 
-    def __init__(self, *, uow: SoftwareManagementUnitOfWork, url_signer: DownloadSigner, storage: Storage) -> None:
-        self._uow = uow # unit_of_work Abstraction
-        self._url_signer = url_signer # URL Signer Abstraction
-        self._storage = storage  # Storage Abstraction
+    def __init__(
+        self,
+        *,
+        uow: SoftwareManagementUnitOfWork,
+        url_signer: DownloadSigner,
+        storage: Storage,
+    ) -> None:
+        self._uow = uow
+        self._url_signer = url_signer
+        self._storage = storage
 
     async def create_download_url(
         self,
@@ -58,7 +64,11 @@ class DownloadService:
         if software is None:
             raise SoftwareNotFoundError(f"Software {software_id} not found.")
 
-        semver = version_number if isinstance(version_number, SemVer) else SemVer.parse(version_number)
+        semver = (
+            version_number
+            if isinstance(version_number, SemVer)
+            else SemVer.parse(version_number)
+        )
         try:
             version = software.get_version_by_semver(semver)
         except SoftwareNotFoundError as exc:
@@ -67,17 +77,34 @@ class DownloadService:
         if not version.is_downloadable():
             raise VersionNotDownloadableError(f"Version {semver} is not downloadable.")
         if len(version.artifacts) != 1:
-            raise ArtifactNotFoundError("Version download requires exactly one artifact.")
+            raise ArtifactNotFoundError(
+                "Version download requires exactly one artifact."
+            )
+        artifact = version.artifacts[0]
+        if not artifact.is_downloadable():
+            raise VersionNotDownloadableError("Artifact is not published.")
         has_purchase = await self._uow.software_repo.has_purchase(
             software_id=software_id, user_id=user_id
         )
-        if not software.is_public() and not software.is_owned_by(user_id) and not has_purchase:
-            raise SoftwareAccessDeniedError("You are not authorized to download this software.")
+        if (
+            not software.is_public()
+            and not software.is_owned_by(user_id)
+            and not has_purchase
+        ):
+            raise SoftwareAccessDeniedError(
+                "You are not authorized to download this software."
+            )
 
-        artifact = version.artifacts[0]
-        url = self._url_signer.create_url(storage_key=artifact.storage_key, method="GET")
+        url = self._url_signer.create_url(
+            storage_key=artifact.storage_key, method="GET"
+        )
         await self.record_download(software_id=software_id, version_id=version.id)
-        logger.info("download_url_generated software=%s version=%s user=%s", software_id, semver, user_id)
+        logger.info(
+            "download_url_generated software=%s version=%s user=%s",
+            software_id,
+            semver,
+            user_id,
+        )
         return url
 
     async def create_artifact_download_url(
@@ -107,7 +134,11 @@ class DownloadService:
         if software is None:
             raise SoftwareNotFoundError(f"Software {software_id} not found.")
 
-        semver = version_number if isinstance(version_number, SemVer) else SemVer.parse(version_number)
+        semver = (
+            version_number
+            if isinstance(version_number, SemVer)
+            else SemVer.parse(version_number)
+        )
         try:
             version = software.get_version_by_semver(semver)
         except SoftwareNotFoundError as exc:
@@ -116,23 +147,37 @@ class DownloadService:
         if not version.is_downloadable():
             raise VersionNotDownloadableError(f"Version {semver} is not downloadable.")
 
-        artifact = next((item for item in version.artifacts if item.id == artifact_id), None)
+        artifact = next(
+            (item for item in version.artifacts if item.id == artifact_id), None
+        )
         if artifact is None:
-            raise ArtifactNotFoundError(f"Artifact {artifact_id} not found in version {semver}.")
-        if artifact.status is not ArtifactStatus.ACTIVE:
+            raise ArtifactNotFoundError(
+                f"Artifact {artifact_id} not found in version {semver}."
+            )
+        if not artifact.is_downloadable():
             raise VersionNotDownloadableError("Artifact is not active.")
 
         has_purchase = await self._uow.software_repo.has_purchase(
             software_id=software_id, user_id=user_id
         )
-        if not software.is_public() and not software.is_owned_by(user_id) and not has_purchase:
-            raise SoftwareAccessDeniedError("You are not authorized to download this software.")
+        if (
+            not software.is_public()
+            and not software.is_owned_by(user_id)
+            and not has_purchase
+        ):
+            raise SoftwareAccessDeniedError(
+                "You are not authorized to download this software."
+            )
 
-        url = self._url_signer.create_url(storage_key=artifact.storage_key, method="GET")
+        url = self._url_signer.create_url(
+            storage_key=artifact.storage_key, method="GET"
+        )
         # Counted here, not left to the caller: the version path records its
         # download, and this path silently under-reported every download it served.
         await self.record_download(software_id=software_id, version_id=version.id)
-        logger.info("artifact_download_url_generated artifact=%s user=%s", artifact.id, user_id)
+        logger.info(
+            "artifact_download_url_generated artifact=%s user=%s", artifact.id, user_id
+        )
         return url
 
     async def verify_token(
@@ -169,7 +214,9 @@ class DownloadService:
             raise ExpiredDownloadTokenError("This download link has expired.")
         raise InvalidDownloadTokenError("Invalid download token.")
 
-    async def record_download(self, *, software_id: UUID, version_id: UUID | None = None) -> None:
+    async def record_download(
+        self, *, software_id: UUID, version_id: UUID | None = None
+    ) -> None:
         # No try/except around this transaction. The repository already maps
         # SQLAlchemyError onto RepositoryUnavailableError, so a handler here
         # would be a second place to forget that mapping and a lint against the
@@ -219,9 +266,7 @@ class DownloadService:
             # storage was consulted, so reaching here means a genuine token names
             # something the adapter will not resolve. That is a security event, not
             # a client error, and it is logged as one.
-            logger.warning(
-                "artifact_storage_key_refused reason=%s", type(exc).__name__
-            )
+            logger.warning("artifact_storage_key_refused reason=%s", type(exc).__name__)
             raise UnsafeStorageKeyError("Storage key is not addressable.") from exc
         except StorageUnavailableError as exc:
             raise ExternalServiceError("Storage temporarily unavailable.") from exc
@@ -229,4 +274,6 @@ class DownloadService:
             # The adapter's message can name the resolved filesystem path. It is
             # logged here and never returned, so no storage layout escapes.
             logger.warning("artifact_read_failed storage_error=%s", type(exc).__name__)
-            raise ArtifactStorageUnreadableError("Stored artifact could not be read.") from exc
+            raise ArtifactStorageUnreadableError(
+                "Stored artifact could not be read."
+            ) from exc

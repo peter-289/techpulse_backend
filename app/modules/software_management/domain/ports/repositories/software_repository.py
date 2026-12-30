@@ -1,8 +1,13 @@
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
+from app.modules.software_management.domain.entities.artifact import Artifact
 from app.modules.software_management.domain.entities.software import Software
-from app.modules.software_management.domain.value_objects import SoftwareCard, OwnedSoftwareCard
+from app.modules.software_management.domain.value_objects import (
+    ArtifactBrowserItem,
+    SoftwareCard,
+    OwnedSoftwareCard,
+)
 
 
 @runtime_checkable
@@ -13,6 +18,16 @@ class ISoftwareRepository(Protocol):
 
     async def get(self, software_id: UUID) -> Software | None:
         """Get software by ID with all relationships loaded."""
+        ...
+
+    async def get_for_update(self, artifact_id: UUID) -> Software | None:
+        """Load the artifact's aggregate with a row lock."""
+        ...
+
+    async def save_artifact_transition(
+        self, artifact: Artifact, *, expected_status: str
+    ) -> None:
+        """Persist an Artifact transition with compare-and-set semantics."""
         ...
 
     async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool:
@@ -88,6 +103,22 @@ class ISoftwareRepository(Protocol):
     async def summary_owned(self, owner_id: UUID) -> tuple[int, int, int, int]:
         """Return package, version, published-version, and download totals for an owner."""
         ...
+
+    async def list_artifacts(
+        self,
+        *,
+        viewer_id: UUID,
+        limit: int = 50,
+        software_id: UUID | None = None,
+        version_id: UUID | None = None,
+        artifact_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> list[ArtifactBrowserItem]:
+        """Return lifecycle-aware artifact projections visible to a user."""
+        raise NotImplementedError(
+            "list_artifacts must be implemented by the repository adapter."
+        )
 
     async def soft_delete(self, software_id: UUID) -> None:
         """Mark as deleted."""

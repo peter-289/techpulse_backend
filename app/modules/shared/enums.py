@@ -107,7 +107,6 @@ class VersionStatus(StrEnum):
     
 
 class ArtifactStatus(StrEnum):
-    UPLOADING = "uploading"
     ACTIVE = "active"
     DELETED = "deleted"
     QUARANTINED = "quarantined"

@@ -50,8 +50,8 @@ software_management/
 │   ├── presenters.py               software_item(), version_item(), _category()
 │   └── routers/
 │       ├── __init__.py
-│       ├── software_router.py      14 routes, prefix /api/v1/software-management
-│       └── category_router.py      6 routes, prefix /api/v1/categories
+│       ├── software_router.py      17 routes, prefix /api/v1/software-management
+│       └── category_router.py      7 routes, prefix /api/v1/categories
 │
 ├── application/
 │   ├── __init__.py
@@ -405,25 +405,22 @@ A version can carry several artifacts, not one reference.
 
 ### 4.3 `Artifact` (entity inside the Version aggregate)
 
-Not an `AggregateRoot` and records no events, despite
-`process_malware_scan_success(event)` and `process_malware_scan_failed(event)`
-taking one: they read the event and change status, they do not record it.
+An entity inside the Version aggregate. Scan results are application commands
+handled by `ArtifactLifecycleService`; the entity never consumes scanner events.
 
 **Fields:** `id`, `version_id`, `storage_key`, `sha256`, `size_bytes`,
-`mime_type`, `filename`, `status`, `quarantine_reason`, `created_at`,
-`updated_at`. All required; no defaults on the timestamps.
+`mime_type`, `filename`, `status`, `quarantine_reason`, `scan_provider`,
+`scan_reference`, `scan_completed_at`, `scan_job_id`, `promoted_at`,
+`created_at`, `updated_at`.
 
-**Invariants:** an artifact cannot return to `ACTIVE` from `DELETED`;
-`verify_integrity(computed_hash_sha256)` raises `ArtifactIntegrityError` on a
-checksum mismatch.
+**Invariants:** an artifact can become downloadable only after a verified
+promotion; `ACTIVE` always has `promoted_at`; scan results must match the
+current scan job; checksum verification is strict and constant-time; `DELETED`
+is terminal.
 
-**Behaviour:** `verify_integrity`, `process_malware_scan_success`,
-`process_malware_scan_failed`, `soft_delete(at)`.
-
-**`verify_integrity` and `soft_delete` have no caller in `app/`.** Only
-`test_sms_lifecycle.py` exercises the malware-scan methods. This is recorded
-because §4 of a document that claims these are the aggregate's behaviour should
-distinguish what is reachable from what is merely present.
+**Behaviour:** `verify_hash_matches`, `mark_scanning`, `block_suspicious`,
+`reject_malicious`, `fail_scan`, `activate`, `reset_for_rescan`, `quarantine`,
+`release_quarantine`, and `soft_delete`.
 
 ### 4.4 `Category` (a typed record, not an aggregate root)
 
@@ -737,7 +734,8 @@ functionality exists, the classes do not.
 | `LocalStorage` | Filesystem-backed. Synchronous. Raises the domain's storage exceptions by identity, which `test_storage_port.py` asserts. |
 | `HmacDownloadUrlSigner` | HMAC-SHA256 signed URL generation and verification. Co-located with `LocalStorage` in the same file. |
 
-*(not implemented)* `S3Storage`, `AzureBlobStorage`, any other backend. The
+`S3Storage` is implemented for RustFS/S3-compatible storage. `AzureBlobStorage`
+and any other backend remain future work. The
 extension point is `app/modules/shared/container.py`, which builds the singleton —
 there is no backend switch in `get_storage()`, which is a two-line return.
 
@@ -921,7 +919,7 @@ happened.
 
 ### 11.2 What is recorded, and what is delivered
 
-`domain/events/events.py` defines 21 classes: a `SoftwareDomainEvent` base and 20
+`domain/events/events.py` defines 20 classes: a `SoftwareDomainEvent` base and 19
 concrete events. The previous version of this document tabulated four, two of
 which (`SoftwareCreated`, `ArtifactUploaded`) have never existed, and it attributed
 `ArtifactAddedToVersion` to `Version.attach_artifact`, a method that records
@@ -941,7 +939,7 @@ nothing.
 | `SoftwareArchivedEvent` / `SoftwareRestoredEvent` / `SoftwareDeletedEvent` | `archive` / `restore` / `mark_deleted` | **no** (no service calls it) |
 | `VersionPublishedEvent` | `Software.publish_version` | **no** (no service calls it) |
 | `VersionRemovedEvent` | `Software.remove_version` | **no** (no service calls it) |
-| `SoftwareRenamedEvent`, `SoftwareDescriptionUpdatedEvent`, `ArtifactRemovedFromVersion`, `MalwareScanRequestedEvent`, `MalwareScanSuccessEvent`, `MalwareScanFailedEvent` | **nothing** | defined and never recorded |
+| `SoftwareRenamedEvent`, `SoftwareDescriptionUpdatedEvent`, `ArtifactRemovedFromVersion` | **nothing** | defined and never recorded |
 
 Two distinct defects are visible in that table. The first is that four reachable
 write paths record events that no publisher ever sees, so
@@ -974,7 +972,7 @@ where Phase 3 left them.
 
 ### 12.1 Domain exceptions
 
-`domain/exceptions.py` holds 29 classes, not the 5 the previous version listed. The
+`domain/exceptions.py` holds 30 classes, not the 5 the previous version listed. The
 shape is not two independent hierarchies: `SoftwareDomainError` is the root, with
 20 direct subclasses, and `CategoryDomainError` is one of them — a category failure
 is caught by `except SoftwareDomainError`, which is why every `software_router`
@@ -1351,7 +1349,7 @@ five gates and three of them were not enforced by anything.
 | **`mypy --strict`** | **no** | mypy is not installed, has no config file, is not in `requirements.txt`, and no CI job runs it. `test_ports_have_no_silent_defaults.py` and this document's guard use `# type: ignore` where a real type checker would object. |
 | **`ruff` clean** | **no** | ruff is not in `requirements.txt` and there is no `pyproject.toml`, `ruff.toml` or `setup.cfg` — it was found on a developer's machine, not configured for anyone. A bare `ruff check app/modules/software_management` reports 111 findings: 65 `B008` (`Depends()` in a default argument — the FastAPI idiom), 23 `I001` (unsorted imports), 5 `UP035`, 3 `BLE001`, 3 `RUF022`, 3 `UP006`, 2 each of `TRY401`, `UP037` and `UP045`, and one each of `F541`, `PIE790` and `PYI013`. The three `BLE001` are the blind excepts in §12.3 and §15.5's search path. |
 | **Async I/O everywhere** | **no, and not the design** | Repositories are async. `Storage` and `ArtifactStager` are synchronous by design, with `asyncio.to_thread` at the call sites, because blocking file I/O in a coroutine stalls every other in-flight request on the worker — the same defect Phase 6a found in the support-chat adapter. `LocalHeuristicScanner` is synchronous and the port declares it async, which is why `_scan_file` inspects it. |
-| **Test coverage of domain invariants** | **partly** | The gaps found in Phase 9a: `Category`'s two invariants (`DuplicateCategoryError` and `CategoryInUseError` have no test at all), `Artifact.verify_integrity` (never exercised, in `app/` or in `tests/`), and every download path, which is tested only against hand-written fakes in `test_sms_lifecycle.py` and never against a real repository. |
+| **Test coverage of domain invariants** | **partly** | The historical Phase 9a gaps included `Category` invariants and Artifact hash verification. Artifact lifecycle/hash tests now exist in `tests/unit/test_artifact_entity.py`; repository-backed lifecycle coverage remains a separate task. |
 
 CI runs three jobs: `pytest`, the layer rules, and `alembic check` for
 un-migrated models. It does not run a type checker or a linter, because neither is

@@ -68,6 +68,7 @@ class SoftwareArtifactModel(Base):
     __table_args__ = (
         UniqueConstraint("storage_key"),
         Index("ix_sms_artifacts_file_hash", "file_hash"),
+        Index("ix_sms_artifacts_scan_job_id", "scan_job_id"),
         # version_id is indexed via `index=True` on the column below; declaring
         # an explicit Index here too duplicated the index name and broke DDL.
         Index("ix_sms_artifacts_version_id_status", "version_id", "status"),
@@ -90,6 +91,17 @@ class SoftwareArtifactModel(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE")
     quarantine_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scan_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    scan_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scan_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    scan_job_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), nullable=True
+    )
+    promoted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

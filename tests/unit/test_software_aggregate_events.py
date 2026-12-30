@@ -59,6 +59,7 @@ def _artifact(version: Version, *, status: ArtifactStatus = ArtifactStatus.ACTIV
         mime_type="application/zip",
         filename="pkg.zip",
         status=status,
+        promoted_at=now if status is ArtifactStatus.ACTIVE else None,
         created_at=now,
         updated_at=now,
     )

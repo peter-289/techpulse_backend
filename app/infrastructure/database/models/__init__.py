@@ -5,5 +5,6 @@ from .resource import *
 from .session import *
 from .security_alert import *
 from .security_scan_report import *
+from .scan_job import *
 from .software import *
 from .user import *

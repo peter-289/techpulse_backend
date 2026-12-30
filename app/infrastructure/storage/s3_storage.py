@@ -12,9 +12,13 @@ Requires ``boto3`` and ``botocore`` >= 1.36 (for the checksum settings below).
 from __future__ import annotations
 
 import logging
+import hashlib
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO, Iterator
 from urllib.parse import quote, urlparse
 
 import boto3
@@ -30,14 +34,19 @@ from botocore.exceptions import (
 )
 
 from app.modules.software_management.domain.ports.storage import (
+    ArtifactPromoter,
+    PublishedStore,
+    QuarantineStore,
     StorageArea,
-    StorageConfigurationError,
     StorageError,
-    StorageIntegrityError,
-    StorageObjectNotFoundError,
+    StorageFileNotFoundError,
+    StorageSecurityError,
     StorageUnavailableError,
+    StorageWriteError,
     StoredObject,
+    Storage,
 )
+from app.modules.software_management.domain.ports.download_signer import SignedDownloadUrl
 
 logger = logging.getLogger(__name__)
 
@@ -106,27 +115,27 @@ class S3StorageConfig:
                 continue
             parsed = urlparse(url)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise StorageConfigurationError(
+                raise StorageUnavailableError(
                     "Storage endpoint must be an http(s) URL."
                 )
             if self.require_tls and parsed.scheme != "https":
-                raise StorageConfigurationError("Storage endpoints must use https.")
+                raise StorageUnavailableError("Storage endpoints must use https.")
         if self.require_tls and self.verify_tls is False:
-            raise StorageConfigurationError("TLS verification cannot be disabled.")
+            raise StorageUnavailableError("TLS verification cannot be disabled.")
         if self.bucket_quarantine == self.bucket_published:
-            raise StorageConfigurationError(
+            raise StorageUnavailableError(
                 "Quarantine and published buckets must differ."
             )
         if self.addressing_style not in {"path", "virtual", "auto"}:
-            raise StorageConfigurationError("Invalid addressing style.")
+            raise StorageUnavailableError("Invalid addressing style.")
         if self.multipart_chunk < _MIN_PART_SIZE:
-            raise StorageConfigurationError("Multipart chunk must be at least 5 MiB.")
+            raise StorageWriteError("Multipart chunk must be at least 5 MiB.")
         if not 1 <= self.presign_ttl_seconds <= _MAX_PRESIGN_SECONDS:
-            raise StorageConfigurationError(
+            raise StorageUnavailableError(
                 "Presign TTL must be between 1 and 900 seconds."
             )
         if self.require_tls and self.allow_bucket_creation:
-            raise StorageConfigurationError(
+            raise StorageUnavailableError(
                 "Bucket auto-creation is for development only."
             )
 
@@ -134,9 +143,9 @@ class S3StorageConfig:
     def from_settings(cls, settings) -> S3StorageConfig:
         return cls(
             endpoint_url=settings.S3_ENDPOINT_URL,
-            public_endpoint_url=settings.S3_PUBLIC_ENDPOINT_URL,
-            access_key_id=settings.S3_ACCESS_KEY_ID.get_secret_value(),
-            secret_access_key=settings.S3_SECRET_ACCESS_KEY.get_secret_value(),
+            public_endpoint_url=settings.S3_PUBLIC_ENDPOINT_URL or None,
+            access_key_id=settings.S3_ACCESS_KEY_ID,
+            secret_access_key=settings.S3_SECRET_ACCESS_KEY,
             bucket_quarantine=settings.S3_BUCKET_QUARANTINE,
             bucket_published=settings.S3_BUCKET_PUBLISHED,
             region=settings.S3_REGION,
@@ -153,6 +162,32 @@ class S3StorageConfig:
             presign_ttl_seconds=settings.S3_PRESIGN_TTL_SECONDS,
             require_tls=settings.is_production,
             allow_bucket_creation=settings.S3_AUTO_CREATE_BUCKETS,
+        )
+
+    @classmethod
+    def from_worker_settings(cls, settings) -> S3StorageConfig:
+        """Build the transfer-worker identity, never the API identity."""
+        return cls(
+            endpoint_url=settings.S3_ENDPOINT_URL,
+            public_endpoint_url=None,
+            access_key_id=settings.S3_WORKER_ACCESS_KEY_ID,
+            secret_access_key=settings.S3_WORKER_SECRET_ACCESS_KEY,
+            bucket_quarantine=settings.S3_BUCKET_QUARANTINE,
+            bucket_published=settings.S3_BUCKET_PUBLISHED,
+            region=settings.S3_REGION,
+            addressing_style=settings.S3_ADDRESSING_STYLE,
+            verify_tls=settings.S3_VERIFY_TLS,
+            server_side_encryption=settings.S3_SERVER_SIDE_ENCRYPTION,
+            connect_timeout=settings.S3_CONNECT_TIMEOUT,
+            read_timeout=settings.S3_READ_TIMEOUT,
+            max_attempts=settings.S3_MAX_ATTEMPTS,
+            max_pool_connections=settings.S3_MAX_POOL_CONNECTIONS,
+            multipart_threshold=settings.S3_MULTIPART_THRESHOLD_MB * MIB,
+            multipart_chunk=settings.S3_MULTIPART_CHUNK_MB * MIB,
+            transfer_concurrency=1,
+            presign_ttl_seconds=settings.S3_PRESIGN_TTL_SECONDS,
+            require_tls=settings.is_production,
+            allow_bucket_creation=False,
         )
 
 
@@ -188,9 +223,9 @@ def _translate(exc: Exception, operation: str) -> StorageError:
             "storage %s failed: code=%s status=%s", operation, code, http_status
         )
         if code in _NOT_FOUND_CODES:
-            return StorageObjectNotFoundError("Object not found.")
+            return StorageFileNotFoundError("Object not found.")
         if code in _CONFIG_CODES:
-            return StorageConfigurationError("Storage is misconfigured.")
+            return StorageUnavailableError("Storage is misconfigured.")
         if code in _UNAVAILABLE_CODES or http_status >= 500:
             return StorageUnavailableError("Storage is temporarily unavailable.")
         return StorageError("Storage operation failed.")
@@ -280,7 +315,60 @@ class S3Storage:
 
         if int(head["ContentLength"]) != size:
             self._best_effort_delete(bucket, key)
-            raise StorageIntegrityError("Stored size does not match the uploaded file.")
+            raise StorageWriteError("Stored size does not match the uploaded file.")
+
+    def save_stream(
+        self,
+        *,
+        storage_key: str,
+        source: BinaryIO,
+        max_size_bytes: int,
+    ) -> StoredObject:
+        """Upload an opaque request stream directly to quarantine."""
+        key = _validate_key(storage_key)
+        if max_size_bytes <= 0:
+            raise StorageWriteError("Maximum stream size must be positive.")
+        digest = hashlib.sha256()
+        total = 0
+
+        class HashingReader:
+            def read(self, size: int = -1) -> bytes:
+                nonlocal total
+                bounded = 1024 * 1024 if size is None or size < 0 else min(size, 1024 * 1024)
+                chunk = source.read(bounded)
+                if not chunk:
+                    return b""
+                total += len(chunk)
+                if total > max_size_bytes:
+                    raise StorageWriteError("Uploaded artifact exceeds the size limit.")
+                digest.update(chunk)
+                return chunk
+
+        try:
+            self._client.upload_fileobj(
+                HashingReader(),
+                self._bucket(StorageArea.QUARANTINE),
+                key,
+                ExtraArgs={"ContentType": _OCTET_STREAM},
+                Config=self._transfer,
+            )
+            head = self._client.head_object(
+                Bucket=self._bucket(StorageArea.QUARANTINE), Key=key
+            )
+        except Exception as exc:
+            self._best_effort_delete(self._bucket(StorageArea.QUARANTINE), key)
+            if isinstance(exc, StorageWriteError):
+                raise
+            raise _translate(exc, "save_stream") from exc
+        if int(head["ContentLength"]) != total:
+            self._best_effort_delete(self._bucket(StorageArea.QUARANTINE), key)
+            raise StorageWriteError("Stored stream size does not match the upload.")
+        return StoredObject(
+            storage_key=key,
+            size_bytes=total,
+            etag=(head.get("ETag") or "").strip('"') or None,
+            sha256=digest.hexdigest(),
+        )
 
     def delete(
         self, *, storage_key: str, area: StorageArea = StorageArea.QUARANTINE
@@ -296,7 +384,7 @@ class S3Storage:
     ) -> bool:
         try:
             self.stat(storage_key=storage_key, area=area)
-        except StorageObjectNotFoundError:
+        except StorageFileNotFoundError:
             return False
         return True
 
@@ -315,6 +403,55 @@ class S3Storage:
             etag=(head.get("ETag") or "").strip('"') or None,
             sha256=metadata.get("sha256"),
         )
+
+    @contextmanager
+    def open_stream(
+        self, *, storage_key: str, expected_etag: str | None = None
+    ) -> Iterator[Iterator[bytes]]:
+        """Yield a bounded S3 body stream, pinned to the expected ETag.
+
+        This deliberately exposes only an iterator of opaque chunks. It does not
+        spool, seek, parse, or log object bytes.
+        """
+        key = _validate_key(storage_key)
+        params: dict[str, str] = {
+            "Bucket": self._bucket(StorageArea.QUARANTINE),
+            "Key": key,
+        }
+        if expected_etag:
+            params["IfMatch"] = expected_etag.strip('"')
+        body = None
+        try:
+            response = self._client.get_object(**params)
+            body = response["Body"]
+
+            def chunks() -> Iterator[bytes]:
+                yield from body.iter_chunks(chunk_size=4 * MIB)
+
+            yield chunks()
+        except Exception as exc:
+            raise _translate(exc, "open_stream") from exc
+        finally:
+            if body is not None:
+                body.close()
+
+    def open(self, *, storage_key: str):
+        """Open a published object for download streaming.
+
+        Quarantine is intentionally not readable through the generic download
+        port; relay workers use ``open_stream`` instead.
+        """
+        key = _validate_key(storage_key)
+        body = None
+        try:
+            body = self._client.get_object(
+                Bucket=self._bucket(StorageArea.PUBLISHED), Key=key
+            )["Body"]
+            return body
+        except Exception as exc:
+            if body is not None:
+                body.close()
+            raise _translate(exc, "open_published") from exc
 
     def promote(self, *, storage_key: str) -> None:
         key = _validate_key(storage_key)
@@ -338,7 +475,7 @@ class S3Storage:
             copied = self.stat(storage_key=key, area=StorageArea.PUBLISHED)
             if copied.size_bytes != source.size_bytes or copied.sha256 != source.sha256:
                 self._best_effort_delete(self._bucket(StorageArea.PUBLISHED), key)
-                raise StorageIntegrityError(
+                raise StorageWriteError(
                     "Promoted object does not match the original."
                 )
 
@@ -378,7 +515,7 @@ class S3Storage:
     def ensure_buckets(self) -> None:
         """Create missing buckets. Development only; production buckets come from IaC."""
         if not self._cfg.allow_bucket_creation:
-            raise StorageConfigurationError("Bucket creation is disabled.")
+            raise StorageUnavailableError("Bucket creation is disabled.")
         for area in StorageArea:
             bucket = self._bucket(area)
             try:
@@ -407,3 +544,131 @@ class S3Storage:
             self._client.delete_object(Bucket=bucket, Key=key)
         except Exception:
             logger.exception("storage cleanup failed for an object in %s", bucket)
+
+
+class S3QuarantineStore(QuarantineStore):
+    """Quarantine-only view of the S3 adapter."""
+
+    def __init__(self, storage: S3Storage) -> None:
+        self._storage = storage
+
+    def save(self, *, storage_key: str, source_path: Path, sha256: str) -> StoredObject:
+        self._storage.save(
+            storage_key=storage_key,
+            source_path=source_path,
+            area=StorageArea.QUARANTINE,
+            sha256=sha256,
+        )
+        return self.stat(storage_key=storage_key)
+
+    def stat(self, *, storage_key: str) -> StoredObject:
+        return self._storage.stat(
+            storage_key=storage_key, area=StorageArea.QUARANTINE
+        )
+
+    def exists(self, *, storage_key: str) -> bool:
+        return self._storage.exists(
+            storage_key=storage_key, area=StorageArea.QUARANTINE
+        )
+
+    def delete(self, *, storage_key: str) -> None:
+        self._storage.delete(
+            storage_key=storage_key, area=StorageArea.QUARANTINE
+        )
+
+
+class S3PublishedStore(PublishedStore):
+    """Published-only view of the S3 adapter."""
+
+    def __init__(self, storage: S3Storage) -> None:
+        self._storage = storage
+
+    def exists(self, *, storage_key: str) -> bool:
+        return self._storage.exists(
+            storage_key=storage_key, area=StorageArea.PUBLISHED
+        )
+
+    def delete(self, *, storage_key: str) -> None:
+        self._storage.delete(
+            storage_key=storage_key, area=StorageArea.PUBLISHED
+        )
+
+    def presign_download(
+        self, *, storage_key: str, filename: str
+    ) -> SignedDownloadUrl:
+        url, ttl = self._storage.presign_download(
+            storage_key=storage_key, filename=filename
+        )
+        return SignedDownloadUrl(
+            url=url,
+            expires_at=int((datetime.now(UTC) + timedelta(seconds=ttl)).timestamp()),
+            token="",
+        )
+
+
+class S3ArtifactPromoter(ArtifactPromoter):
+    """Promotes quarantine objects only after an ETag and hash check."""
+
+    def __init__(self, storage: S3Storage) -> None:
+        self._storage = storage
+
+    def promote(
+        self,
+        *,
+        storage_key: str,
+        expected_sha256: str,
+        expected_etag: str | None,
+    ) -> None:
+        try:
+            source = self._storage.stat(
+                storage_key=storage_key, area=StorageArea.QUARANTINE
+            )
+        except StorageFileNotFoundError:
+            # A crash can occur after the copy/delete and before the database
+            # commit. Treat an already verified published object as idempotent.
+            published = self._storage.stat(
+                storage_key=storage_key, area=StorageArea.PUBLISHED
+            )
+            if published.sha256 != expected_sha256:
+                raise StorageWriteError(
+                    "Published object does not match the scan."
+                )
+            return
+        if source.sha256 != expected_sha256:
+            raise StorageWriteError("Quarantine checksum does not match the scan.")
+        if expected_etag is not None and source.etag != expected_etag:
+            raise StorageWriteError("Quarantine ETag does not match the scan.")
+
+        if not self._storage.exists(
+            storage_key=storage_key, area=StorageArea.PUBLISHED
+        ):
+            try:
+                self._storage._client.copy(
+                    {
+                        "Bucket": self._storage._bucket(StorageArea.QUARANTINE),
+                        "Key": storage_key,
+                    },
+                    self._storage._bucket(StorageArea.PUBLISHED),
+                    storage_key,
+                    ExtraArgs=(
+                        {"CopySourceIfMatch": expected_etag}
+                        if expected_etag is not None
+                        else None
+                    ),
+                    Config=self._storage._transfer,
+                )
+            except Exception as exc:
+                raise _translate(exc, "promote") from exc
+
+        copied = self._storage.stat(
+            storage_key=storage_key, area=StorageArea.PUBLISHED
+        )
+        if copied.size_bytes != source.size_bytes or copied.sha256 != expected_sha256:
+            self._storage._best_effort_delete(
+                self._storage._bucket(StorageArea.PUBLISHED), storage_key
+            )
+            raise StorageWriteError("Promoted object failed integrity verification.")
+
+        self._storage.delete(
+            storage_key=storage_key, area=StorageArea.QUARANTINE
+        )

@@ -1,0 +1,1 @@
+"""Artifact scanning bounded context."""

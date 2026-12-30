@@ -188,6 +188,31 @@ class AppSettings(BaseSettings):
     PACKAGE_UPLOAD_RATE_WINDOW_SECONDS: int = 60
     PACKAGE_DOWNLOAD_RATE_LIMIT: int = 120
     PACKAGE_DOWNLOAD_RATE_WINDOW_SECONDS: int = 60
+    # S3-compatible artifact storage. The private endpoint is used by the API;
+    # the public endpoint is used only when generating browser presigned URLs.
+    S3_ENDPOINT_URL: str = "http://localhost:9000"
+    S3_PUBLIC_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+    S3_WORKER_ACCESS_KEY_ID: str = ""
+    S3_WORKER_SECRET_ACCESS_KEY: str = ""
+    S3_BUCKET_QUARANTINE: str = "techpulse-quarantine"
+    S3_BUCKET_PUBLISHED: str = "techpulse-published"
+    S3_REGION: str = "us-east-1"
+    S3_ADDRESSING_STYLE: str = "path"
+    S3_VERIFY_TLS: bool = True
+    S3_SERVER_SIDE_ENCRYPTION: str | None = None
+    S3_CONNECT_TIMEOUT: float = 5.0
+    S3_READ_TIMEOUT: float = 60.0
+    S3_MAX_ATTEMPTS: int = 4
+    S3_MAX_POOL_CONNECTIONS: int = 20
+    S3_MULTIPART_THRESHOLD_MB: int = 64
+    S3_MULTIPART_CHUNK_MB: int = 16
+    S3_TRANSFER_CONCURRENCY: int = 4
+    S3_PRESIGN_TTL_SECONDS: int = 120
+    S3_AUTO_CREATE_BUCKETS: bool = False
+    S3_HOST_PORT: int = 9000
+    S3_CONSOLE_HOST_PORT: int = 9001
     # The signed-artifact serving path is not configurable. It was, via
     # STORAGE_DOWNLOAD_PATH, which defaulted to "" and so produced signed URLs of
     # the shape http://host//software/... -- a target no route matched. The route
@@ -207,6 +232,24 @@ class AppSettings(BaseSettings):
     MALWARE_SCAN_API_URL: str = ""
     MALWARE_SCAN_API_KEY: str = ""
     SCANNER_INTEGRATION_MODE: str = "off"
+    SCANNER_ENDPOINT_URL: str = ""
+    SCANNER_MTLS_CERT_FILE: str = ""
+    SCANNER_MTLS_KEY_FILE: str = ""
+    SCANNER_MTLS_CA_FILE: str = ""
+    SCANNER_REPORT_PUBLIC_KEY: str = ""
+    SCANNER_VENDOR: str = "default"
+    WORKER_POOL: str = "all"
+    RELAY_CHUNK_SIZE_BYTES: int = 4 * 1024 * 1024
+    RELAY_LEASE_SECONDS: int = 60
+    RELAY_HEARTBEAT_SECONDS: int = 20
+    RELAY_MAX_TRANSFER_ATTEMPTS: int = 5
+    RELAY_GLOBAL_CAP: int = 10
+    RELAY_VENDOR_CAP: int = 5
+    RELAY_ADMISSION_TIMEOUT_SECONDS: float = 10.0
+    RELAY_TRANSFER_TIMEOUT_SECONDS: float = 900.0
+    RELAY_CONTROL_POLL_SECONDS: int = 10
+    SCANNER_ALLOW_FAKE: bool = False
+    PROMETHEUS_METRICS_ENABLED: bool = True
 
     # Authentication
     ALGORITHM: str = "HS256"
@@ -296,7 +339,13 @@ class AppSettings(BaseSettings):
         if self.SCANNER_INTEGRATION_MODE != "off" and self.ENVIRONMENT not in {
             "development",
             "staging",
-        }:
+        } and not (
+            self.is_production
+            and self.SCANNER_ENDPOINT_URL
+            and self.SCANNER_MTLS_CERT_FILE
+            and self.SCANNER_MTLS_KEY_FILE
+            and self.SCANNER_MTLS_CA_FILE
+        ):
             raise RuntimeError(
                 "Scanner integration above off is allowed only in dev or staging."
             )
@@ -360,11 +409,39 @@ class AppSettings(BaseSettings):
             raise RuntimeError(
                 "MALWARE_SCAN_PROVIDER must be 'local' until a scanner adapter is configured."
             )
-        if self.SCANNER_INTEGRATION_MODE != "off":
+        if (
+            self.SCANNER_INTEGRATION_MODE != "off"
+            and self.ENVIRONMENT in {"development", "staging"}
+            and not self.SCANNER_ENDPOINT_URL
+        ):
             raise RuntimeError(
                 "Scanner shadow/enforce modes cannot start until the pull-based "
                 "scanner transport and private object-storage adapter are configured."
             )
+        self.WORKER_POOL = (self.WORKER_POOL or "all").strip().lower()
+        if self.WORKER_POOL not in {"all", "transfer", "control"}:
+            raise RuntimeError("WORKER_POOL must be all, transfer, or control.")
+        if self.RELAY_CHUNK_SIZE_BYTES <= 0 or self.RELAY_CHUNK_SIZE_BYTES > 16 * 1024 * 1024:
+            raise RuntimeError("RELAY_CHUNK_SIZE_BYTES must be between 1 and 16 MiB.")
+        if self.is_production and self.WORKER_POOL == "all":
+            raise RuntimeError("WORKER_POOL=all is not allowed in production.")
+        if self.is_production and self.SCANNER_INTEGRATION_MODE != "off":
+            if not self.SCANNER_ENDPOINT_URL.lower().startswith("https://"):
+                raise RuntimeError("Production scanner endpoint must use HTTPS.")
+            if not all(
+                (self.SCANNER_MTLS_CERT_FILE, self.SCANNER_MTLS_KEY_FILE, self.SCANNER_MTLS_CA_FILE)
+            ):
+                raise RuntimeError("Production scanner mTLS certificate, key, and CA are required.")
+            if self.SCANNER_ALLOW_FAKE or self.SCANNER_VENDOR.lower() in {"fake", "local"}:
+                raise RuntimeError("Fake/local scanners are forbidden in production.")
+            if (
+                self.S3_ACCESS_KEY_ID
+                and self.S3_ACCESS_KEY_ID == self.S3_WORKER_ACCESS_KEY_ID
+            ) or (
+                self.S3_SECRET_ACCESS_KEY
+                and self.S3_SECRET_ACCESS_KEY == self.S3_WORKER_SECRET_ACCESS_KEY
+            ):
+                raise RuntimeError("API and worker storage credentials must differ.")
         if self.COOKIE_SAMESITE not in {"lax", "strict", "none"}:
             raise RuntimeError("COOKIE_SAMESITE must be one of: lax, strict, none.")
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:

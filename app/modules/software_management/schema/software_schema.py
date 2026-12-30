@@ -60,6 +60,7 @@ class ArtifactResponse(BaseModel):
     sha256: str
     content_type: str | None = None
     status: str | None = None
+    status_message: str | None = None
 
     model_config = {
         "from_attributes": True,

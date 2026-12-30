@@ -122,6 +122,7 @@ def _build(tmp_path: Path, *, body: bytes) -> _Fixture:
         mime_type="application/pdf",
         filename="Polymorphism.pdf",
         status=ArtifactStatus.ACTIVE,
+        promoted_at=now,
         created_at=now,
         updated_at=now,
     )

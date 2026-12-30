@@ -99,6 +99,7 @@ def _artifact(version_id: UUID, *, status=None) -> Artifact:
         mime_type="application/zip",
         filename="pkg.zip",
         status=status or ArtifactStatus.ACTIVE,
+        promoted_at=now if (status or ArtifactStatus.ACTIVE) is ArtifactStatus.ACTIVE else None,
         created_at=now,
         updated_at=now,
     )

@@ -85,9 +85,9 @@ class Version:
                 "Version requires at least one artifact before publishing."
             )
         for a in self._artifacts:
-            if a.status != ArtifactStatus.ACTIVE:
+            if not a.is_downloadable():
                 raise MalwareScanPendingError(
-                    "Artifact cannot become downloadable until malware scan succeeds."
+                    "Artifact cannot become downloadable until publication is verified."
                 )
         self.status = VersionStatus.PUBLISHED
         if self.published_at is None:

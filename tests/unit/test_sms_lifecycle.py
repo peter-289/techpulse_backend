@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.modules.software_management.domain.entities import Artifact, ArtifactStatus, SemVer, Software, SoftwareVisibility, Version, VersionStatus
-from app.modules.software_management.domain.events.events import malware_scan_success
+from app.modules.software_management.domain.entities.artifact import ActivationPath
 from app.modules.software_management.domain.exceptions import DownloadDeniedError
 from app.modules.software_management.application.services.software_service import SoftwareService
 
@@ -31,7 +31,7 @@ def test_sms_version_becomes_downloadable_only_after_scan_and_publish() -> None:
         size_bytes=3,
         mime_type="application/zip",
         filename="package.zip",
-        status=ArtifactStatus.UPLOADING,
+        status=ArtifactStatus.SCAN_PENDING,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
@@ -40,14 +40,13 @@ def test_sms_version_becomes_downloadable_only_after_scan_and_publish() -> None:
     software.add_version(version)
     assert not version.is_downloadable()
 
-    artifact.process_malware_scan_success(
-        malware_scan_success(
-            software_id=software.id,
-            version_id=version.id,
-            artifact_id=artifact.id,
-            actor_id=software.owner_id,
-            aggregate_id=software.id,
-        )
+    job_id = uuid4()
+    artifact.mark_scanning(job_id=job_id, at=datetime.now(timezone.utc))
+    artifact.activate(
+        path=ActivationPath.SAFE_VERDICT,
+        promoted_at=datetime.now(timezone.utc),
+        at=datetime.now(timezone.utc),
+        job_id=job_id,
     )
     software.publish_version(version.id)
 
@@ -102,6 +101,7 @@ def test_paid_download_requires_purchase() -> None:
         mime_type="application/zip",
         filename="package.zip",
         status=ArtifactStatus.ACTIVE,
+        promoted_at=datetime.now(timezone.utc),
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )

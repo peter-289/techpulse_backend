@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -27,6 +28,7 @@ from app.modules.software_management.domain.ports.storage import (
     StorageFileNotFoundError,
     StorageReadError,
     StorageSecurityError,
+    StoredObject,
     StorageUnavailableError,
     StorageWriteError,
 )
@@ -66,6 +68,7 @@ class StorageSettings:
 
     backend_url: str
     storage_root: str
+    signing_secret: str = ""
 
 
 #  signing_secret: str
@@ -512,6 +515,51 @@ class LocalStorage(Storage):
             size,
         )
 
+    def save_stream(
+        self,
+        *,
+        storage_key: str,
+        source: BinaryIO,
+        max_size_bytes: int,
+    ) -> StoredObject:
+        """Write an upload stream directly below the storage root.
+
+        No application staging file is created. Partial files are removed by
+        this adapter if the bounded write fails.
+        """
+        if max_size_bytes <= 0:
+            raise StorageWriteError("Maximum stream size must be positive.")
+        key = _validate_storage_key(storage_key=storage_key)
+        destination = self._resolve_path(key)
+        self._ensure_parent_directory(destination.parent)
+        digest = hashlib.sha256()
+        total = 0
+        try:
+            with destination.open("wb") as target:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_size_bytes:
+                        raise StorageWriteError("Uploaded artifact exceeds the size limit.")
+                    digest.update(chunk)
+                    target.write(chunk)
+                target.flush()
+                os.fsync(target.fileno())
+        except Exception:
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("failed to clean partial upload key=%s", key)
+            raise
+        return StoredObject(
+            storage_key=key,
+            size_bytes=total,
+            etag=None,
+            sha256=digest.hexdigest(),
+        )
+
     def open(self, *, storage_key: str) -> BinaryIO:
         """Open an artifact for streaming read.
 
@@ -557,6 +605,24 @@ class LocalStorage(Storage):
             return path.open("rb")
         except OSError as exc:
             raise StorageReadError(f"Failed to open artifact: {exc}") from exc
+
+    @contextmanager
+    def open_stream(self, *, storage_key: str, expected_etag: str | None = None):
+        if expected_etag is not None:
+            raise StorageReadError(
+                "ETag-pinned reads are unavailable for local storage."
+            )
+        source = self.open(storage_key=storage_key)
+        try:
+            def chunks():
+                while True:
+                    chunk = source.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            yield chunks()
+        finally:
+            source.close()
 
     def delete(self, *, storage_key: str) -> None:
         """Delete an artifact if it exists.

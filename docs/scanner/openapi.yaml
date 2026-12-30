@@ -68,6 +68,26 @@ paths:
               schema: { $ref: '#/components/schemas/ScanJobStatus' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+  /scan-jobs/{job_id}/content:
+    put:
+      operationId: uploadScanJobContent
+      tags: [scan-jobs]
+      security: [{ mutualTLS: [] }]
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - name: X-Content-SHA256
+          in: header
+          required: true
+          schema: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '202': { description: Content accepted for the admitted job. }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
 components:
   securitySchemes:
     mutualTLS:
