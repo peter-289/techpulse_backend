@@ -2,23 +2,32 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.modules.scanning.infrastructure.repository import ScanJobRepository
-from app.modules.software_management.domain.ports.repositories.software_repository import (
-    ISoftwareRepository,
+from app.modules.security.domain.ports.scan_projection import (
+    ArtifactDirectory,
+    ArtifactDirectoryEntry,
+    ScanStateDirectory,
+    ScanStateEntry,
 )
 
 
 class SecurityScanQueryService:
-    """Read-only security projections backed by durable scan jobs."""
+    """Read-only security projections backed by durable scan jobs.
+
+    The service joins two contexts' data — artifact projections and scan
+    state — and renders the admin views. It asks for each through its own
+    context's ports; satisfying them is the adapters' and the composition
+    root's business (R2 permits no direct import of either context's domain).
+    The rendered dict shape is the wire contract and is unchanged.
+    """
 
     def __init__(
         self,
         *,
-        software_repository: ISoftwareRepository,
-        scan_job_repository: ScanJobRepository,
+        artifact_directory: ArtifactDirectory,
+        scan_states: ScanStateDirectory,
     ) -> None:
-        self._software = software_repository
-        self._scans = scan_job_repository
+        self._artifacts = artifact_directory
+        self._scans = scan_states
 
     async def list_scans(
         self,
@@ -29,7 +38,7 @@ class SecurityScanQueryService:
         version_id: UUID | None = None,
         artifact_id: UUID | None = None,
     ) -> list[dict]:
-        items = await self._software.list_artifacts(
+        items = await self._artifacts.list_artifacts(
             viewer_id=viewer_id,
             limit=limit,
             software_id=software_id,
@@ -46,12 +55,10 @@ class SecurityScanQueryService:
     ) -> dict | None:
         job = await self._scans.get(scan_id)
         artifact_id = job.artifact_id if job is not None else scan_id
-        items = await self._software.list_artifacts(
+        items = await self._artifacts.list_artifacts(
             viewer_id=viewer_id,
             limit=1,
             artifact_id=artifact_id,
-            search=None,
-            version_id=None,
         )
         item = items[0] if items else None
         if item is None:
@@ -78,11 +85,13 @@ class SecurityScanQueryService:
         }
 
     @staticmethod
-    def _render(item, job) -> dict:
-        scan_status = job.state.value if job is not None else item.scan_status
-        verdict = job.verdict.value if job is not None and job.verdict else "unknown"
+    def _render(
+        item: ArtifactDirectoryEntry, job: ScanStateEntry | None
+    ) -> dict:
+        scan_status = job.state if job is not None else item.scan_status
+        verdict = job.verdict if job is not None and job.verdict else "unknown"
         return {
-            "id": str(job.id) if job is not None else str(item.artifact_id),
+            "id": str(job.job_id) if job is not None else str(item.artifact_id),
             "artifact_id": item.artifact_id,
             "software_id": item.software_id,
             "software_name": item.software_name,

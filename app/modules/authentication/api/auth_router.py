@@ -39,7 +39,12 @@ def get_auth_service(
     queue: EmailQueueService = Depends(get_email_queue),
 ) -> AuthService:
     uow = UnitOfWork(session=db)
-    return AuthService(uow=uow, abuse_protection=abuse_protection, email_queue=queue)
+    return AuthService(
+        uow=uow,
+        abuse_protection=abuse_protection,
+        email_queue=queue,
+        refresh_token_expire_days=settings.REFRESH_TOKEN_EXPIRE_DAYS,
+    )
 
 
 def _set_auth_cookies(

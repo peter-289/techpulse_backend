@@ -23,7 +23,8 @@ app/
     software_management/
     shared/
     user/
-  workers/               # arq background workers (email, scan relay)
+  workers/               # arq background workers (email; the scan relay's
+                         # pools live in modules/scanning/infrastructure/)
   main.py                # FastAPI app entrypoint
 
 alembic/                 # Database migrations
@@ -72,7 +73,8 @@ stored in S3-compatible object storage (RustFS in development via
 - `app/modules/software_management/`
   - API routers, application services, domain entities, policies, ports, and persistence
 - `app/modules/scanning/`
-  - Scan-job state machine, relay orchestration, scanner clients, report verification
+  - Scan-job state machine, relay orchestration, scanner clients, report
+    verification, and the relay worker pools (transfer/control)
 - `app/modules/analytics/`
   - Analytics event API
 - `app/modules/security/`
@@ -80,7 +82,8 @@ stored in S3-compatible object storage (RustFS in development via
 - `app/modules/shared/`
   - Shared DTOs, enums, mappers, pagination, and dependency helpers
 - `app/workers/`
-  - arq workers: email delivery and the scan relay pools
+  - arq workers: email delivery (the scan relay's pools live in the scanning
+    module, whose domain they operate on)
 
 ## Prerequisites
 

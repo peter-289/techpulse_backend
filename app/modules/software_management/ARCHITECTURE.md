@@ -86,6 +86,7 @@ software_management/
 │   │   ├── download_signer.py
 │   │   ├── event_publisher.py
 │   │   ├── notification_sender.py
+│   │   ├── scan_queue.py
 │   │   ├── storage.py
 │   │   ├── unit_of_work.py
 │   │   └── repositories/
@@ -175,38 +176,37 @@ parses the import graph of `app/` with `ast` and evaluates eight rules. The
 empty — an entry there would mean a rule that can be broken, and
 `test_the_ratchet_is_still_empty` fails if one appears.
 
-**The graph does not currently satisfy all eight rules, and the document says so
-rather than pretending otherwise.** Phase 9a drained the ratchet; the scanning
-relay and the security scan views landed afterwards and introduced imports the
-rules classify as violations, none of which is allowlisted. They are recorded
-here as known debt with the refactor that removes them, because a gate whose
-current output is not quoted is a gate nobody looks at:
+**All eight rules pass.** Phase 9a drained the ratchet; the scanning relay and
+the security scan views landed afterwards and briefly put four rules into
+violation (cross-context domain imports, application services on the ORM and
+`app.core`). Phase 12 cleared that debt without allowlisting any of it, using
+the pattern `revalidate_access_token`'s docstring had anticipated —
+capability-shaped ports owned by the consuming context:
 
 ```console
 $ python -m tests.architecture.layer_rules
-[ok]        R1: domain must not import fastapi/starlette/sqlalchemy/pydantic/redis/jose/httpx
-[HARD FAIL] R2: a module must not import another module's domain layer (use app.modules.shared)
-    (scanning -> software_management.domain.ports.storage / .exceptions;
-     software_management -> scanning.domain.scan_job; security -> software_management.domain.*)
-[ok]        R3: domain must not import infrastructure (ports belong in domain, implementations in infrastructure)
-[HARD FAIL] R4: application must not import api/schema/infrastructure
-    (authentication's auth_service -> app.core.config and the email queue;
-     software_management -> scanning.infrastructure.repository;
-     security's scan views -> scanning.infrastructure.repository and ORM models)
-[HARD FAIL] R5: an application service must not import an ORM model (it has no domain object)
-    (security's admin_overview_service counts ORM rows directly)
-[ok]        R6: an API router must not build SQLAlchemy statements
-[ok]        R7: a module's API layer must not import another module's API layer
-[HARD FAIL] R8: an application service must not import the web framework, the ORM, or the filesystem
-    (security's admin_overview_service builds SQLAlchemy statements itself)
+[ok] R1..R8 — all eight rules, zero violations, empty ratchet
 ```
 
-Run it directly to see the exact import list; the summary above is deliberately
-not a copy of it. The fixes are named follow-up work: give `scanning` its own
-read port instead of reaching into `software_management`'s, move the scan-job
-queue behind a port the upload path owns, and route the admin overview counts
-through a repository instead of the ORM. Until one of those lands, the four
-rules above fail in CI and the failure list is the debt register.
+The shapes that cleared it, recorded because they are the template for the next
+cross-context need:
+
+- **scanning** declares its own read port (`QuarantineReadPort`) instead of
+  importing `software_management`'s `QuarantineStore`, and its own exceptions
+  and repository port (`IScanJobRepository`) instead of borrowing another
+  context's;
+- **software_management** asks for scanning through a primitive-shaped
+  `ScanJobQueue` port; the scanning context's `ScanJobIntake` satisfies it
+  structurally, and only the composition root names both sides;
+- **security's** scan views and admin overview hold their own ports
+  (`ArtifactDirectory`, `ScanStateDirectory`, `SecurityOverviewRepository`);
+  the adapters live in `app/infrastructure/projections` and
+  `security/infrastructure`, which R2 admits as port readers;
+- **authentication** types its email queue as its own `AuthenticationEmailQueue`
+  port and receives its token-expiry value from the composition root instead of
+  reading `app.core`.
+
+Run `python -m tests.architecture.layer_rules` directly for the full report.
 
 Three supplementary tests exist because the eight rules do not classify every
 file:
@@ -612,11 +612,12 @@ matches it.
 ### 6.1 `SoftwareService`
 
 Constructor takes `unit_of_work`, `quarantine_store`, `download_service`,
-`category_service`, `event_publisher`, `scan_job_repository` and
+`category_service`, `event_publisher`, `scan_job_queue` and
 `upload_max_size_bytes` — ports, sibling services and a value, and no concrete
 adapter. The malware-scanner parameter it used to carry is gone: scanning is
-asynchronous now (§8.3), so the upload path queues a durable `ScanJob` instead
-of calling a scanner.
+asynchronous now (§8.3), so the upload path queues a durable scan job through
+the `ScanJobQueue` port (§7) instead of calling a scanner — and the port names
+identifiers and hashes, never the scanning context's types (R2).
 
 Coordinates: `list_visible`, `list_all`, `get`, `list_versions`, `get_version`,
 `list_artifacts`, `summary_for_user`, `upload_package`, `upload_version`,
@@ -758,7 +759,7 @@ described in §8.3.
 
 ## 7. Port definitions
 
-Seven ports, all in `domain/ports/`. The single-root `Storage` protocol and the
+Eight ports, all in `domain/ports/`. The single-root `Storage` protocol and the
 `ArtifactStager`/`MalwareScanner` ports they once had company here were removed
 with generation 1; the storage surface is now split by what an operation may do
 to an object, which is the boundary the scanner design actually turns on.
@@ -769,6 +770,7 @@ to an object, which is the boundary the scanner design actually turns on.
 | `PublishedStore` | `exists(*, storage_key)`, `delete(*, storage_key)`, `open(*, storage_key) -> BinaryIO`, `presign_download(*, storage_key, filename) -> SignedDownloadUrl`. Downloads are served from here and from nowhere else; an object reaches this area only through `ArtifactPromoter`. |
 | `ArtifactPromoter` | `promote(*, storage_key, expected_sha256, expected_etag)`. The only operation that moves an object to publication, and the only caller is the verified Safe-verdict workflow (§6.5). |
 | `DownloadSigner` | `create_url(*, storage_key, method="GET") -> SignedDownloadUrl`, `verify_token(*, storage_key, expires, token, method="GET") -> TokenVerification`. The expiry comes from adapter settings, not the caller. `TokenVerification` carries a `valid` flag plus a `TokenRejectionReason` (missing / malformed / invalid_resource / unsupported_method / expired / signature_mismatch); a bare `bool` previously collapsed all six into one answer. The signature is checked *before* the expiry, so `expired` means the signature is authentic and has lapsed — otherwise anyone could present an unsigned token with a past expiry and be told the one answer that means "ask again". `SIGNED_DOWNLOAD_METHODS` is `{GET}` and a test asserts it against the router's declared methods, because FastAPI's `APIRoute` does not derive `HEAD` from `GET` and admitting it would mint URLs that answer 405. |
+| `ScanJobQueue` | `enqueue(*, artifact_id, version_id, software_id, object_key, expected_sha256, expected_size, expected_etag, declared_filename)`. The capability this context asks of the scanning context: queue the stored object for a verdict. Primitive-shaped on purpose — it names no scanning type, and the scanning side's `ScanJobIntake` satisfies it structurally, so neither context imports the other's domain (R2). |
 | `NotificationSender` | `send(*, recipient_id, event: SoftwareDomainEvent, channels: list[str])`. Declared and unused — no implementation exists. |
 | `DomainEventPublisher` | `publish(events: Sequence[DomainEvent])`. The real outbound port for events; the previous document named `NotificationSender` for this role. |
 | `SoftwareManagementUnitOfWork` | §10.1. |
@@ -841,7 +843,8 @@ never import the adapter.
 ### 8.3 Scanning
 
 Scanning is asynchronous and fail-closed. Uploads queue a durable `ScanJob`
-(§6.1); the relay workers in `app/workers/scanning_worker.py` admit the job with
+(§6.1); the relay workers in `app/modules/scanning/infrastructure/workers.py`
+admit the job with
 the scanner before reading a byte, stream the quarantine object through
 `relay_quarantine` re-hashing every chunk, and hand the verified report to
 `ArtifactLifecycleService.apply_verdict` (§6.5). The local heuristic malware
@@ -854,7 +857,8 @@ synchronous scan fallback, and an artifact whose verdict never arrives stays
 | `HttpScannerClient` | mTLS scanner adapter with streaming content upload, in the scanning module's `infrastructure/`. Implements the `ScannerClient` and `ScannerRelayClient` ports. |
 | `FakeScannerClient` | Deterministic double for lifecycle and crash-recovery tests; scripted reports, admission capacity, rejection. |
 
-**The worker composition is built** (`app/workers/scan_context.py`): the arq
+**The worker composition is built**
+(`app/modules/scanning/infrastructure/scan_context.py`): the arq
 settings classes supply `on_startup`/`on_shutdown` hooks that construct the
 repository on a worker-owned session, the orchestrator, the quarantine store
 view, the promoter, the lifecycle service and the scanner client, and the
@@ -889,8 +893,9 @@ checksum, size, score); the production signed-report verifier is a separate
 adapter that does not exist yet.
 
 *(not implemented)* `ClamAVScanner`, `VirusTotalScanner`, a `HeuristicScanner` by
-that name, and the Ed25519 signed-report verifier for production scanner
-reports.
+that name, and wiring the Ed25519 signed-report verifier
+(`app/modules/security/scanner_report_verifier.py` — implemented, tested, and
+deliberately not connected to report retrieval yet) into the relay.
 
 ### 8.4 Event delivery
 

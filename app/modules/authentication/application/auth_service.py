@@ -4,9 +4,10 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from app.core.config import settings
 from app.exceptions.exceptions import DomainError, NotFoundError, UnauthorizedError
-from app.infrastructure.email.queue_service import EmailQueueService
+from app.modules.authentication.domain.ports.email_queue import (
+    AuthenticationEmailQueue,
+)
 from app.modules.authentication.domain.ports.unit_of_work import (
     AuthenticationUnitOfWork,
 )
@@ -42,12 +43,16 @@ class AuthService:
         self,
         uow: AuthenticationUnitOfWork,
         abuse_protection: AbuseProtection,
-        email_queue: EmailQueueService,
+        email_queue: AuthenticationEmailQueue,
+        refresh_token_expire_days: int,
     ):
         self.uow = uow  # Context manager
         self._abuse = abuse_protection
         self._tokens = TokenManager(abuse_protection=abuse_protection)
         self._email_queue = email_queue
+        # Read from settings at the composition root and passed in as a value:
+        # the use case must not reach for the environment (R4).
+        self._refresh_token_expire_days = refresh_token_expire_days
 
     # Login API
     async def login(
@@ -136,7 +141,8 @@ class AuthService:
         """Enqueue verification email."""
         try:
             token = self._tokens.create_email_verification_token(payload.id)
-            print(f"[email verification token]: {token}")
+            # The token is a bearer credential: it goes to the queue, never to
+            # the log. (A debug print here once did exactly that.)
             await self._email_queue.enqueue_verification_email(
                 token=token,
                 email=payload.email,
@@ -164,7 +170,7 @@ class AuthService:
         refresh_token = secrets.token_urlsafe(32)
         refresh_hash = self._hash_refresh_token(refresh_token)
         expires_at = datetime.now(UTC) + timedelta(
-            days=settings.REFRESH_TOKEN_EXPIRE_DAYS
+            days=self._refresh_token_expire_days
         )
 
         async with self.uow:

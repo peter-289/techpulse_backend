@@ -1,10 +1,17 @@
 """Composition for the scan relay worker pools.
 
-The arq settings classes in ``scanning_worker.py`` need dependencies that live
-as long as the worker process, not the job: a durable job repository on a
-session the worker owns, the orchestrator, the quarantine view of the storage
-adapter, and a scanner client. This module builds them once per process and
-hands them to arq through ``on_startup``; the job functions stay thin.
+The arq settings classes in ``workers.py`` (this package) need dependencies
+that live as long as the worker process, not the job: a durable job repository
+on a session the worker owns, the orchestrator, the quarantine view of the
+storage adapter, and a scanner client. This module builds them once per process
+and hands them to arq through ``on_startup``; the job functions stay thin.
+
+The composition lives inside the scanning context because it is an adapter
+concern of that context: ``app/workers`` is not a bounded context, and the
+layer rules give it no standing to import a context's domain — a worker module
+under ``app/workers`` could not name ``ScanJobState`` or the scanner ports
+without an R2 violation. Keeping the pools here puts the worker code in the
+module whose domain it operates on.
 
 PostgreSQL is the source of truth for every claim and lease; Redis only
 carries wake-ups. A worker that loses its Redis connection changes nothing

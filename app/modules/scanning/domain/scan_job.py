@@ -5,9 +5,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
-from app.modules.software_management.domain.exceptions import (
+from app.modules.scanning.domain.exceptions import (
+    InvalidScanJobError,
     InvalidStateTransitionError,
-    SoftwareValidationError,
 )
 
 
@@ -79,7 +79,7 @@ class ScanJob:
 
     def __post_init__(self) -> None:
         if self.attempt < 1 or self.expected_size <= 0:
-            raise SoftwareValidationError("Invalid scan job metadata.")
+            raise InvalidScanJobError("Invalid scan job metadata.")
         if not isinstance(self.state, ScanJobState):
             self.state = ScanJobState(self.state)
         if self.verdict is not None and not isinstance(self.verdict, ScanVerdict):
@@ -93,7 +93,7 @@ class ScanJob:
         if self.heartbeat_at is not None:
             self.heartbeat_at = _utc(self.heartbeat_at)
         if self.transfer_attempts < 0 or self.fencing_token < 0:
-            raise SoftwareValidationError("Invalid scan lease metadata.")
+            raise InvalidScanJobError("Invalid scan lease metadata.")
 
     def submit(self, *, scanner_job_id: str, at: datetime, next_poll_at: datetime) -> None:
         if self.state not in {ScanJobState.QUEUED, ScanJobState.TRANSFERRING}:
@@ -134,7 +134,7 @@ class ScanJob:
         }:
             raise InvalidStateTransitionError("Only active scan jobs can complete.")
         if not 0 <= risk_score <= 100:
-            raise SoftwareValidationError("Scan risk score must be between 0 and 100.")
+            raise InvalidScanJobError("Scan risk score must be between 0 and 100.")
         self.state = ScanJobState.COMPLETED
         self.verdict = verdict
         self.risk_score = risk_score

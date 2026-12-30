@@ -2,7 +2,8 @@
 
 Three arq pools, each one job at a time per process (the worker's session,
 repository and unit of work are shared for the process lifetime — see
-``app.workers.scan_context``; throughput comes from replicas):
+``app.modules.scanning.infrastructure.scan_context``; throughput comes from
+replicas):
 
 * ``scanning-transfer`` — claims a QUEUED job, leases it in PostgreSQL, and
   relays the quarantine object to the scanner with a heartbeat and a fencing
@@ -32,7 +33,7 @@ from app.core.config import settings
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
 from app.modules.scanning.domain.scan_job import ScanJobState
 from app.modules.scanning.infrastructure.metrics import record_scan_event
-from app.workers.scan_context import on_shutdown, on_startup
+from app.modules.scanning.infrastructure.scan_context import on_shutdown, on_startup
 
 
 async def transfer_scan_job(ctx: dict, job_id: str) -> None:

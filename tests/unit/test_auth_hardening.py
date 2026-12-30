@@ -144,7 +144,10 @@ async def test_login_timing_is_independent_of_account_existence() -> None:
         return stored_hash
 
     service = auth_service_module.AuthService(
-        uow=_Uow(known), abuse_protection=_Abuse(), email_queue=_NoopEmailQueue()
+        uow=_Uow(known),
+        abuse_protection=_Abuse(),
+        email_queue=_NoopEmailQueue(),
+        refresh_token_expire_days=14,
     )
 
     with patch.object(auth_service_module, "verify_password", fake_verify):
@@ -152,7 +155,10 @@ async def test_login_timing_is_independent_of_account_existence() -> None:
     assert len(calls) == 1
 
     service_missing = auth_service_module.AuthService(
-        uow=_Uow(None), abuse_protection=_Abuse(), email_queue=_NoopEmailQueue()
+        uow=_Uow(None),
+        abuse_protection=_Abuse(),
+        email_queue=_NoopEmailQueue(),
+        refresh_token_expire_days=14,
     )
     calls.clear()
     with patch.object(auth_service_module, "verify_password", fake_verify):

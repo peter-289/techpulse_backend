@@ -50,6 +50,7 @@ from app.modules.software_management.domain.ports.storage import (
     PublishedStore,
     QuarantineStore,
 )
+from app.modules.scanning.application.intake import ScanJobIntake
 from app.modules.scanning.infrastructure.repository import ScanJobRepository
 
 
@@ -105,13 +106,16 @@ def get_software_service(
     category_service: CategoryService = Depends(get_category_service),
     event_publisher: DomainEventPublisher = Depends(get_event_publisher),
 ) -> SoftwareService:
-    scan_job_repository = ScanJobRepository(unit_of_work.session)
+    # The scanning context's intake satisfies this context's ScanJobQueue
+    # port structurally; the composition root is where the two are named
+    # together, which is the only place both may be imported from.
+    scan_job_queue = ScanJobIntake(store=ScanJobRepository(unit_of_work.session))
     return SoftwareService(
         download_service=download_service,
         quarantine_store=quarantine,
         unit_of_work=unit_of_work,
         category_service=category_service,
         event_publisher=event_publisher,
-        scan_job_repository=scan_job_repository,
+        scan_job_queue=scan_job_queue,
         upload_max_size_bytes=settings.PACKAGE_UPLOAD_MAX_SIZE_BYTES,
     )

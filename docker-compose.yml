@@ -190,7 +190,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       WORKER_POOL: transfer
-    entrypoint: ["arq", "app.workers.scanning_worker.TransferWorkerSettings"]
+    entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.TransferWorkerSettings"]
     depends_on:
       redis:
         condition: service_healthy
@@ -209,7 +209,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       WORKER_POOL: control
-    entrypoint: ["arq", "app.workers.scanning_worker.ControlWorkerSettings"]
+    entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.ControlWorkerSettings"]
     depends_on:
       redis:
         condition: service_healthy

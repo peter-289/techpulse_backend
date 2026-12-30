@@ -1978,3 +1978,25 @@ ADR 0042. The relay machinery from the groundwork commit was complete at the com
 `tests/integration/test_scan_relay_pipeline.py` drives the real worker functions over a real database, one session per phase the way separate worker processes would: upload commits the artifact and its durable job; the reconcile cron produces the wake-up; the transfer worker claims, leases, relays the quarantined bytes (hashed and size-verified against the job metadata) and commits `SCANNING` with the lease released; the control worker polls, the verified Safe verdict promotes the object, activates the artifact and publishes the version; the download path authorizes, signs and serves the published bytes. The malicious variant pins the other half: nothing activated, nothing published, download refused. Unit tests cover the composition's decisions (enablement matrix, scanner selection, worker-identity preference, inert startup).
 
 Suite after the phase: 841 passed, 16 skipped, 4 failed — the four are the pre-existing layer-boundary debt (R2/R4/R5/R8) recorded in ARCHITECTURE.md §3.1, unchanged by this work.
+
+---
+
+## Phase 12 — The layer-boundary debt is cleared
+
+ADR 0043. Phase 11 left the suite green except for four of the eight layer rules (R2/R4/R5/R8 — 26 violations introduced by the scanning relay and security scan views after phase 9a). ADR 0004's ratchet cannot absorb them — it can only shrink — so the debt was cleared structurally, using the pattern `revalidate_access_token`'s docstring had anticipated: capability-shaped ports owned by the consuming context.
+
+### The shapes that cleared it
+
+- **scanning** now owns its vocabulary: `domain/exceptions.py` (`ScanJobError`, `InvalidStateTransitionError`, `InvalidScanJobError`, `ReportVerificationError` — the state machine no longer borrows another context's exception classes), `QuarantineReadPort` (already declared, now actually used by the relay and orchestrator instead of software_management's `QuarantineStore`), and `IScanJobRepository` (`domain/ports/repositories/` — the application-facing store surface: add/save/save_fenced/heartbeat; the claim/due/recover surface stays on the concrete repository, which the worker pools and adapters may use directly). `domain/ports.py` became the `domain/ports/` package so the repository port could live beside it.
+- **software_management** asks for scanning through `ScanJobQueue` (`domain/ports/scan_queue.py`) — primitive-shaped on purpose (identifiers, storage key, hashes), so neither context imports the other's domain. The scanning context's `ScanJobIntake` (`application/intake.py`) satisfies the port structurally; `SoftwareService` takes the port, and only the composition root names intake and the concrete repository together. `_enqueue_scan_job` no longer builds a `ScanJob` — it reports what the store measured and lets intake shape the job.
+- **security's** scan views hold `ArtifactDirectory` and `ScanStateDirectory` ports with their own flat read models; the adapters live in `app/infrastructure/projections` (R2 admits the shared adapter layer as a port reader) and translate the other contexts' projections without importing their non-port types. The admin overview's SQL — five ORM models and two sqlalchemy imports inside an application service — moved to `SecurityOverviewRepository` in `security/infrastructure` behind the `SecurityOverviewRepository` port; `AdminOverviewService` is the use-case seam, and the response dict is unchanged.
+- **authentication** types its email queue as `AuthenticationEmailQueue` (its own port; `EmailQueueService` satisfies it structurally) and receives `refresh_token_expire_days` as a value from the composition root instead of reading `app.core`. A debug `print` of the verification token — a bearer credential to stdout — was removed on the way through.
+- **The relay worker pools moved into the scanning module** (`app/modules/scanning/infrastructure/workers.py` + `scan_context.py`). `app/workers` is classified as a module with no standing to import a context's domain, so the pools could not name the state enum or the scanner ports they exist to operate on; as adapter code of that context they can. Compose entry points, the k8s manifests and the probes follow; `app/workers` keeps the email worker.
+
+### What did not change
+
+The HTTP surface (the pin confirms it), the relay's wire behaviour, the ratchet (still empty — no violation was allowlisted), and the response shapes of `/api/v1/security/*` and `/api/v1/admin/overview`. The legacy `security_scan_reports` counts in the admin overview stay until their own migration; the repository that holds them now at least holds them in the right layer.
+
+### Verification
+
+`python -m tests.architecture.layer_rules` reports all eight rules `[ok]`; `tests/architecture` is 70/70 green including the four boundary tests that were red; the full suite is 846 passed, 16 skipped, 0 failed.

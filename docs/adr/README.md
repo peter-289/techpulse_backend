@@ -63,6 +63,7 @@ suite rather than by convention: a port may not silently default
 | 0040 | [Journal jobs and recover by teardown, never VM resume](0040-runner-journal-and-crash-recovery.md) | Proposed — Gate 1 review required |
 | 0041 | [The generation-2 split storage ports are the only artifact-storage generation](0041-generation-two-split-storage-ports-are-the-only-generation.md) | Accepted |
 | 0042 | [Scan relay enablement semantics, and serial worker pools](0042-scan-relay-enablement-semantics-and-serial-pools.md) | Accepted |
+| 0043 | [Layer-boundary debt cleared with consuming-context ports](0043-layer-boundary-debt-cleared-with-consuming-context-ports.md) | Accepted |
 
 ## Template
 
@@ -108,3 +109,4 @@ breakdown, including the code for review, see `docs/REVIEW.md`.
 | 9a | Port members may not silently default; `ARCHITECTURE.md` corrected and checked | 0001, 0004, 0013, 0014 |
 | 10 | Generation-1 storage removed; split quarantine/published/promoter ports over S3-compatible storage are the only generation | 0003, 0041 |
 | 11 | Scan relay wired: worker composition, reconcile cron producer, fail-closed enablement, version publication on the last Safe verdict | 0017, 0026, 0028, 0042 |
+| 12 | Layer-boundary debt cleared: consuming-context ports, shared projections adapter, worker pools moved into the scanning context; all eight rules pass, ratchet empty | 0004, 0012, 0043 |

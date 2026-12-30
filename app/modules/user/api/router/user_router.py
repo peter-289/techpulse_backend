@@ -3,6 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.exceptions.exceptions import DomainError
 from app.infrastructure.database.unit_of_work import UnitOfWork
 from app.infrastructure.email.queue_service import EmailQueueService
@@ -38,7 +39,12 @@ def get_auth_service(
     queue: EmailQueueService = Depends(get_email_queue),
 ) -> AuthService:
     uow = UnitOfWork(session=db)
-    return AuthService(uow=uow, abuse_protection=abuse_protection, email_queue=queue)
+    return AuthService(
+        uow=uow,
+        abuse_protection=abuse_protection,
+        email_queue=queue,
+        refresh_token_expire_days=settings.REFRESH_TOKEN_EXPIRE_DAYS,
+    )
 
 
 # Registration route

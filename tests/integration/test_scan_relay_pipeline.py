@@ -44,6 +44,7 @@ from app.infrastructure.storage.hmac_download_signer import (
     DownloadUrlSignerSettings,
     HmacDownloadUrlSigner,
 )
+from app.modules.scanning.application.intake import ScanJobIntake
 from app.modules.scanning.application.orchestrator import ScanOrchestrator
 from app.modules.scanning.domain.ports import ScannerReport
 from app.modules.scanning.domain.scan_job import ScanJobState, ScanVerdict
@@ -83,7 +84,7 @@ from app.modules.software_management.domain.ports.storage import (
     StorageWriteError,
 )
 from app.modules.software_management.domain.value_objects import SemVer
-from app.workers.scanning_worker import (
+from app.modules.scanning.infrastructure.workers import (
     control_scan_job,
     reconcile_scan_jobs,
     transfer_scan_job,
@@ -334,7 +335,7 @@ async def _upload(stack: _Stack, db) -> tuple[UUID, UUID]:
             unit_of_work=UnitOfWork(session),
             category_service=None,
             event_publisher=stack.publisher,
-            scan_job_repository=ScanJobRepository(session),
+            scan_job_queue=ScanJobIntake(store=ScanJobRepository(session)),
             upload_max_size_bytes=1024 * 1024,
         )
         software, version = await service.upload_package(

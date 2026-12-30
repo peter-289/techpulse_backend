@@ -6,14 +6,14 @@ from uuid import UUID
 
 from app.modules.scanning.domain.ports import (
     ArtifactLifecyclePort,
+    QuarantineReadPort,
     ReportVerifier,
     ScannerClient,
     ScanRequest,
 )
 from app.modules.scanning.application.relay import relay_quarantine
-from app.modules.software_management.domain.ports.storage import QuarantineStore
+from app.modules.scanning.domain.ports.repositories import IScanJobRepository
 from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState
-from app.modules.scanning.infrastructure.repository import ScanJobRepository
 
 
 class ScanOrchestrator:
@@ -22,7 +22,7 @@ class ScanOrchestrator:
     def __init__(
         self,
         *,
-        repository: ScanJobRepository,
+        repository: IScanJobRepository,
         scanner: ScannerClient,
         verifier: ReportVerifier,
         lifecycle: ArtifactLifecyclePort,
@@ -36,7 +36,7 @@ class ScanOrchestrator:
         self,
         job: ScanJob,
         *,
-        store: QuarantineStore,
+        store: QuarantineReadPort,
         relay_scanner,
         chunk_size: int = 4 * 1024 * 1024,
         lease_owner: str | None = None,

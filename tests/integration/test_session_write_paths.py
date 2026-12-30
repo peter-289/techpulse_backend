@@ -142,6 +142,7 @@ def _service(session) -> auth_service_module.AuthService:
         uow=UnitOfWork(session=session),
         abuse_protection=_NoopAbuse(),
         email_queue=_NoopEmailQueue(),
+        refresh_token_expire_days=14,
     )
 
 

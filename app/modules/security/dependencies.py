@@ -32,11 +32,25 @@ from redis.asyncio import Redis
 
 from app.core.config import settings
 from app.infrastructure.database.unit_of_work import UnitOfWork
+from app.infrastructure.projections import (
+    ScanStateDirectoryAdapter,
+    SoftwareArtifactDirectory,
+)
+from app.modules.scanning.infrastructure.repository import ScanJobRepository
 from app.modules.security.abuse_protection import AbuseProtection
+from app.modules.security.application.services.admin_overview_service import (
+    AdminOverviewService,
+)
 from app.modules.security.application.services.audit_service import AuditService
+from app.modules.security.application.services.scan_query_service import (
+    SecurityScanQueryService,
+)
 from app.modules.security.domain.ports.alert_thresholds import AlertThresholds
 from app.modules.security.domain.ports.log_tail import LogTail
 from app.modules.security.infrastructure.logs.file_log_tail import FileLogTail
+from app.modules.security.infrastructure.persistence.repositories.overview_repo import (
+    SecurityOverviewRepository,
+)
 from app.modules.security.token_manager import (
     AccessTokenClaims,
     credentials_exception,
@@ -45,10 +59,6 @@ from app.modules.security.token_manager import (
 )
 from app.modules.shared.dependencies import get_redis, get_unit_of_work
 from app.modules.shared.enums import RoleEnum
-from app.modules.scanning.infrastructure.repository import ScanJobRepository
-from app.modules.security.application.services.scan_query_service import (
-    SecurityScanQueryService,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -237,9 +247,24 @@ def get_abuse_protection(redis_client=Depends(get_redis)) -> AbuseProtection:
 def get_security_scan_query_service(
     unit_of_work: UnitOfWork = Depends(get_unit_of_work),
 ) -> SecurityScanQueryService:
+    # The scan views join two contexts' data; the service holds its own
+    # context's ports, and the shared adapters satisfy them here — the one
+    # place where this context's ports and the other contexts' repositories
+    # may be named together.
     return SecurityScanQueryService(
-        software_repository=unit_of_work.software_repo,
-        scan_job_repository=ScanJobRepository(unit_of_work.session),
+        artifact_directory=SoftwareArtifactDirectory(unit_of_work.software_repo),
+        scan_states=ScanStateDirectoryAdapter(
+            ScanJobRepository(unit_of_work.session)
+        ),
+    )
+
+
+# === GET ADMIN OVERVIEW SERVICE ===
+def get_admin_overview_service(
+    unit_of_work: UnitOfWork = Depends(get_unit_of_work),
+) -> AdminOverviewService:
+    return AdminOverviewService(
+        overview_repository=SecurityOverviewRepository(unit_of_work.session)
     )
 
 

@@ -1,8 +1,9 @@
 """The scan relay worker composition: what gets built, and when it doesn't.
 
-The worker pools get their dependencies from ``app.workers.scan_context``;
-these tests pin the decisions that composition makes, because each one is a
-safety or correctness choice rather than a plumbing detail:
+The worker pools get their dependencies from
+``app.modules.scanning.infrastructure.scan_context``; these tests pin the
+decisions that composition makes, because each one is a safety or correctness
+choice rather than a plumbing detail:
 
 * ``off`` disables the relay — workers start inert and durable rows wait;
 * the fake scanner is reachable only through the explicit opt-in;
@@ -25,7 +26,7 @@ from cryptography.x509.oid import NameOID
 from app.core.config import settings
 from app.modules.scanning.infrastructure.fake_scanner import FakeScannerClient
 from app.modules.scanning.infrastructure.http_scanner import HttpScannerClient
-from app.workers import scan_context
+from app.modules.scanning.infrastructure import scan_context
 
 
 @pytest.fixture(scope="module")

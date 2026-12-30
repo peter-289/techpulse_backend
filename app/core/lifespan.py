@@ -45,16 +45,13 @@ async def _ensure_artifact_buckets(
             )
             if attempt < attempts:
                 await asyncio.sleep(delay_seconds)
-    raise RuntimeError(
-        "Artifact storage buckets could not be created."
-    ) from last
+    raise RuntimeError("Artifact storage buckets could not be created.") from last
 
 
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     lifecycle = LifecycleManager()
     app.state.lifecycle = lifecycle
-    app.state.email_recovery_task = None
     app.state.arq_pool: ArqRedis | None = None
     app.state.email_queue = None
 

@@ -3,11 +3,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState, ScanVerdict
-from app.modules.software_management.domain.exceptions import (
+from app.modules.scanning.domain.exceptions import (
+    InvalidScanJobError,
     InvalidStateTransitionError,
-    SoftwareValidationError,
 )
+from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState, ScanVerdict
 
 
 def _job() -> ScanJob:
@@ -70,7 +70,7 @@ def test_scan_job_completes_only_with_a_valid_score() -> None:
     job = _job()
     now = datetime.now(UTC)
     job.submit(scanner_job_id="scanner-1", at=now, next_poll_at=now)
-    with pytest.raises(SoftwareValidationError):
+    with pytest.raises(InvalidScanJobError):
         job.complete(
             verdict=ScanVerdict.SAFE,
             risk_score=101,

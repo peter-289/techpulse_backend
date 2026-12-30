@@ -4,11 +4,8 @@ import asyncio
 import logging
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState
-from app.modules.scanning.infrastructure.repository import ScanJobRepository
 from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
 from app.modules.software_management.application.services.category_service import (
     CategoryService,
@@ -35,6 +32,7 @@ from app.modules.software_management.domain.ports.download_signer import (
 from app.modules.software_management.domain.ports.event_publisher import (
     DomainEventPublisher,
 )
+from app.modules.software_management.domain.ports.scan_queue import ScanJobQueue
 from app.modules.software_management.domain.ports.storage import (
     QuarantineStore,
     StorageError,
@@ -72,7 +70,7 @@ class SoftwareService:
         unit_of_work: SoftwareManagementUnitOfWork | None = None,
         category_service: CategoryService | None = None,
         event_publisher: DomainEventPublisher | None = None,
-        scan_job_repository: ScanJobRepository | None = None,
+        scan_job_queue: ScanJobQueue | None = None,
         upload_max_size_bytes: int = MAX_ARTIFACT_BYTES,
     ) -> None:
         self._download_service = download_service
@@ -80,7 +78,7 @@ class SoftwareService:
         self._uow = unit_of_work
         self._category_service = category_service
         self._event_publisher = event_publisher
-        self._scan_job_repository = scan_job_repository
+        self._scan_job_queue = scan_job_queue
         self._upload_max_size_bytes = upload_max_size_bytes
 
     @property
@@ -353,7 +351,7 @@ class SoftwareService:
 
             async with self._uow:
                 await self._uow.software_repo.save(software)
-                if self._scan_job_repository is not None:
+                if self._scan_job_queue is not None:
                     for artifact in version.artifacts:
                         await self._enqueue_scan_job(
                             software=software,
@@ -374,51 +372,27 @@ class SoftwareService:
 
     async def _enqueue_scan_job(
         self, *, software: Software, version: Version, artifact: Artifact
-    ) -> ScanJob:
-        """Create the durable relay job in the artifact transaction."""
-        # Every QuarantineStore can stat what it just saved; the ETag is
-        # pinned on the job so the relay reads the exact object that was
-        # scanned, and adapters without one (none today) yield None.
+    ) -> None:
+        """Queue the stored artifact for scanning, inside the artifact transaction.
+
+        The job's shape belongs to the scanning context (``ScanJobQueue``);
+        what this context contributes is the stored object's identity — key,
+        checksum, size — and the ETag the quarantine adapter pinned it with,
+        so the relay reads the exact bytes that were stored.
+        """
         stored = await asyncio.to_thread(
             self._quarantine.stat, storage_key=artifact.storage_key
         )
-        expected_etag: str | None = stored.etag
-        now = datetime.now(UTC)
-        job = ScanJob(
-            id=uuid4(),
+        await self._scan_job_queue.enqueue(
             artifact_id=artifact.id,
             version_id=version.id,
             software_id=software.id,
-            attempt=1,
-            idempotency_key=f"{artifact.id}:1",
             object_key=artifact.storage_key,
             expected_sha256=artifact.sha256,
             expected_size=artifact.size_bytes,
-            expected_etag=expected_etag,
-            platform="linux",
+            expected_etag=stored.etag,
             declared_filename=artifact.filename,
-            priority=0,
-            state=ScanJobState.QUEUED,
-            scanner_job_id=None,
-            submitted_at=None,
-            last_polled_at=None,
-            next_poll_at=None,
-            completed_at=None,
-            verdict=None,
-            risk_score=None,
-            report_ref=None,
-            report_sha256=None,
-            scanner_version=None,
-            rules_version=None,
-            model_version=None,
-            error_code=None,
-            error_detail=None,
-            promoted_at=None,
-            created_at=now,
-            updated_at=now,
         )
-        await self._scan_job_repository.add(job)
-        return job
 
     async def update_pricing(
         self,

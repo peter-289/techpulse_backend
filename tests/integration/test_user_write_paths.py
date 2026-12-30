@@ -140,6 +140,7 @@ async def test_rehashing_on_login_is_persisted(db) -> None:
             uow=UnitOfWork(session=session),
             abuse_protection=_NoopAbuse(),
             email_queue=_NoopEmailQueue(),
+            refresh_token_expire_days=14,
         )
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(auth_service_module, "verify_password", fake_verify)
@@ -165,6 +166,7 @@ async def test_a_matching_hash_is_left_alone(db) -> None:
             uow=UnitOfWork(session=session),
             abuse_protection=_NoopAbuse(),
             email_queue=_NoopEmailQueue(),
+            refresh_token_expire_days=14,
         )
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(auth_service_module, "verify_password", fake_verify)
@@ -195,6 +197,7 @@ async def test_verifying_an_account_is_persisted(db) -> None:
             uow=UnitOfWork(session=session),
             abuse_protection=_NoopAbuse(),
             email_queue=_NoopEmailQueue(),
+            refresh_token_expire_days=14,
         )
         await service.verify_user_account(token)
 
@@ -213,6 +216,7 @@ async def test_an_unknown_account_raises_and_writes_nothing(db) -> None:
             uow=UnitOfWork(session=session),
             abuse_protection=_NoopAbuse(),
             email_queue=_NoopEmailQueue(),
+            refresh_token_expire_days=14,
         )
         with pytest.raises(Exception):
             await service.verify_user_account(token)
@@ -243,6 +247,7 @@ async def test_a_password_reset_is_persisted(db) -> None:
             uow=UnitOfWork(session=session),
             abuse_protection=_NoopAbuse(),
             email_queue=_NoopEmailQueue(),
+            refresh_token_expire_days=14,
         )
         await service.reset_password(token, "BrandNewPassword456!", "BrandNewPassword456!")
 

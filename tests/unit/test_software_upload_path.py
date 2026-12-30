@@ -23,6 +23,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.modules.scanning.application.intake import ScanJobIntake
 from app.modules.scanning.domain.scan_job import ScanJobState
 from app.modules.shared.enums import ArtifactStatus, SoftwareVisibility, VersionStatus
 from app.modules.software_management.application.services.software_service import (
@@ -123,7 +124,9 @@ class _FakeUow:
         return False
 
 
-class _FakeScanJobs:
+class _FakeScanJobStore:
+    """Stands in for the scan-job repository: intake only ever adds."""
+
     def __init__(self) -> None:
         self.added: list = []
 
@@ -331,11 +334,14 @@ async def test_a_scan_job_is_enqueued_with_what_the_store_reported() -> None:
     """
     software = _software()
     quarantine = _FakeQuarantine()
-    scan_jobs = _FakeScanJobs()
+    scan_jobs = _FakeScanJobStore()
     service = SoftwareService(
         quarantine_store=quarantine,
         unit_of_work=_FakeUow(_FakeRepo(software)),
-        scan_job_repository=scan_jobs,
+        # The scanning context's real intake over a fake store: the service
+        # talks to the ScanJobQueue port, and the job that lands in the store
+        # is the one intake builds.
+        scan_job_queue=ScanJobIntake(store=scan_jobs),
     )
 
     version = await _upload_version(service, software, content=b"relay-me")

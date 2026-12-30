@@ -22,7 +22,7 @@ spec:
       containers:
         - name: worker
           image: techpulse-backend:latest
-          command: ["arq", "app.workers.scanning_worker.TransferWorkerSettings"]
+          command: ["arq", "app.modules.scanning.infrastructure.workers.TransferWorkerSettings"]
           envFrom:
             - secretRef: {name: techpulse-scan-worker}
           securityContext:
@@ -35,9 +35,9 @@ spec:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: "1", memory: 1Gi}
           readinessProbe:
-            exec: {command: ["python", "-c", "import app.workers.scanning_worker"]}
+            exec: {command: ["python", "-c", "import app.modules.scanning.infrastructure.workers"]}
           livenessProbe:
-            exec: {command: ["python", "-c", "import app.workers.scanning_worker"]}
+            exec: {command: ["python", "-c", "import app.modules.scanning.infrastructure.workers"]}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -56,7 +56,7 @@ spec:
       containers:
         - name: worker
           image: techpulse-backend:latest
-          command: ["arq", "app.workers.scanning_worker.ControlWorkerSettings"]
+          command: ["arq", "app.modules.scanning.infrastructure.workers.ControlWorkerSettings"]
           envFrom:
             - secretRef: {name: techpulse-scan-worker}
           securityContext:
@@ -69,9 +69,9 @@ spec:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: "500m", memory: 512Mi}
           readinessProbe:
-            exec: {command: ["python", "-c", "import app.workers.scanning_worker"]}
+            exec: {command: ["python", "-c", "import app.modules.scanning.infrastructure.workers"]}
           livenessProbe:
-            exec: {command: ["python", "-c", "import app.workers.scanning_worker"]}
+            exec: {command: ["python", "-c", "import app.modules.scanning.infrastructure.workers"]}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

@@ -79,7 +79,8 @@ built and verified end to end
    recovers expired transfer leases and turns due `ScanJob` rows into
    `scanning-transfer` / `scanning-control` wake-ups. The upload path still
    commits the row and touches nothing in Redis.
-2. **The worker context exists.** `app/workers/scan_context.py` builds, per
+2. **The worker context exists.**
+   `app/modules/scanning/infrastructure/scan_context.py` builds, per
    worker process: the repository on a worker-owned session, the quarantine
    store view and promoter (on the worker S3 identity when configured), the
    scanner client, `StrictReportVerifier`, `ArtifactLifecycleService` with the

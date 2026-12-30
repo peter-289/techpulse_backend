@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.models.scan_job import ScanJobModel
+from app.modules.scanning.domain.ports.repositories import IScanJobRepository
 from app.modules.scanning.domain.scan_job import ScanJob, ScanJobState, ScanVerdict
 
 
@@ -54,7 +55,7 @@ _FENCED_FIELDS = (
 )
 
 
-class ScanJobRepository:
+class ScanJobRepository(IScanJobRepository):
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 

@@ -6,11 +6,11 @@ from contextlib import AbstractContextManager
 from typing import Callable, Protocol
 
 from app.modules.scanning.domain.ports import (
+    QuarantineReadPort,
     ScanRequest,
     ScannerAdmission,
     ScannerRelayClient,
 )
-from app.modules.software_management.domain.ports.storage import QuarantineStore
 
 
 class RelayIntegrityError(RuntimeError):
@@ -30,7 +30,7 @@ class RelayScanner(ScannerRelayClient, Protocol):
 
 async def relay_quarantine(
     *,
-    store: QuarantineStore,
+    store: QuarantineReadPort,
     scanner: RelayScanner,
     request: ScanRequest,
     chunk_size: int = 4 * 1024 * 1024,

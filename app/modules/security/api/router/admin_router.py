@@ -33,13 +33,15 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Path as ApiPath
 
+from app.modules.security.application.services.admin_overview_service import (
+    AdminOverviewService,
+)
 from app.modules.security.application.services.audit_service import AuditService
-from app.modules.security.application.services.admin_overview_service import build_admin_overview
 from app.modules.security.dependencies import (
     CurrentUser,
+    get_admin_overview_service,
     get_audit_service,
     get_log_tail,
     require_role,
@@ -47,7 +49,7 @@ from app.modules.security.dependencies import (
 from app.modules.security.domain.exceptions import AlertAlreadyAcknowledgedError
 from app.modules.security.domain.ports.log_tail import LogTail
 from app.modules.shared.enums import RoleEnum
-from app.modules.shared.dependencies import get_db, get_redis
+from app.modules.shared.dependencies import get_redis
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Admin"])
 
@@ -55,11 +57,11 @@ router = APIRouter(prefix="/api/v1/admin", tags=["Admin"])
 @router.get('/overview', status_code=200)
 async def admin_overview(
     days: int = Query(30, ge=1, le=365),
-    session: AsyncSession = Depends(get_db),
+    service: AdminOverviewService = Depends(get_admin_overview_service),
     redis=Depends(get_redis),
     _admin: CurrentUser = Depends(require_role(RoleEnum.ADMIN)),
 ):
-    result = await build_admin_overview(session, days=days)
+    result = await service.build(days=days)
     redis_ok = False
     if redis is not None:
         try:
