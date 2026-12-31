@@ -30,6 +30,21 @@ _PLACEHOLDER_PASSWORDS = {
 
 _MIN_SUPERUSER_PASSWORD_LENGTH = 12
 
+#: Values shipped in templates or commonly pasted into deployments. They pass
+#: the length check, so the production validator has to refuse them by value.
+_PLACEHOLDER_SECRETS = {
+    "replace_with_at_least_32_random_characters",
+    "replace_me",
+    "replaceme",
+    "change_me",
+    "changeme",
+    "changeit",
+    "placeholder",
+    "todo",
+    "secret",
+    "password",
+}
+
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
 
@@ -390,12 +405,17 @@ class AppSettings(BaseSettings):
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             self.COOKIE_SAMESITE = "lax"
 
-        # Password reset secret
-        self.PASSWORD_RESET_SECRET = (
-            (self.PASSWORD_RESET_SECRET or "").strip()
-            or self.EMAIL_VERIFY_SECRET
-            or self.SECRET_KEY
-        )
+        # Password reset secret. The local-development fallback is deliberate so
+        # a developer only has to set SECRET_KEY; production must name all three
+        # keys explicitly and keep them distinct.
+        if not self.is_production:
+            self.PASSWORD_RESET_SECRET = (
+                (self.PASSWORD_RESET_SECRET or "").strip()
+                or self.EMAIL_VERIFY_SECRET
+                or self.SECRET_KEY
+            )
+        else:
+            self.PASSWORD_RESET_SECRET = (self.PASSWORD_RESET_SECRET or "").strip()
 
         if self.PAYMENT_PROVIDER not in {"manual"}:
             raise RuntimeError(
@@ -471,8 +491,30 @@ class AppSettings(BaseSettings):
         _assert_min_secret("SECRET_KEY", self.SECRET_KEY or "")
         _assert_min_secret("EMAIL_VERIFY_SECRET", self.EMAIL_VERIFY_SECRET or "")
         _assert_min_secret("PASSWORD_RESET_SECRET", self.PASSWORD_RESET_SECRET or "")
+        if self.is_production:
+            self._validate_production_secrets()
         self._validate_superuser_credentials()
         self._validate_production_cors()
+
+    def _validate_production_secrets(self) -> None:
+        """Refuse published template values and one key reused for all tokens."""
+        named_secrets = {
+            "SECRET_KEY": (self.SECRET_KEY or "").strip(),
+            "EMAIL_VERIFY_SECRET": (self.EMAIL_VERIFY_SECRET or "").strip(),
+            "PASSWORD_RESET_SECRET": (self.PASSWORD_RESET_SECRET or "").strip(),
+        }
+        for name, value in named_secrets.items():
+            if value.lower() in _PLACEHOLDER_SECRETS:
+                raise RuntimeError(
+                    f"{name} is a placeholder value from the template. Generate "
+                    f"a unique random secret for production."
+                )
+        if len(set(named_secrets.values())) != len(named_secrets):
+            raise RuntimeError(
+                "SECRET_KEY, EMAIL_VERIFY_SECRET, and PASSWORD_RESET_SECRET must "
+                "be distinct in production so one leaked key cannot sign every "
+                "token type."
+            )
 
     def _validate_production_cors(self) -> None:
         """A production deployment must name a real frontend origin.
