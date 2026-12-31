@@ -21,11 +21,20 @@ def configure_logging() -> None:
     logging_config["disable_existing_loggers"] = False
 
     # === Formatters ===
+    # Custom formatter subclasses redact credentials from the fully formatted
+    # line, which covers the message, its arguments, exception tracebacks and
+    # uvicorn's request_line (the access log includes the raw query string).
+    logging_config["formatters"]["default"]["()"] = (
+        "app.core.log_redaction.RedactingDefaultFormatter"
+    )
     logging_config["formatters"]["default"]["fmt"] = (
         "%(asctime)s | %(levelprefix)s | %(name)s | %(message)s"
     )
     logging_config["formatters"]["default"]["datefmt"] = "%Y-%m-%d %H:%M:%S"
 
+    logging_config["formatters"]["access"]["()"] = (
+        "app.core.log_redaction.RedactingAccessFormatter"
+    )
     logging_config["formatters"]["access"]["fmt"] = (
         '%(asctime)s | %(levelprefix)s | %(client_addr)s - "%(request_line)s" %(status_code)s'
     )
