@@ -528,6 +528,7 @@ class AppSettings(BaseSettings):
         _assert_min_secret("PASSWORD_RESET_SECRET", self.PASSWORD_RESET_SECRET or "")
         if self.is_production:
             self._validate_production_secrets()
+            self._validate_infra_secrets()
         self._validate_superuser_credentials()
         self._validate_production_cors()
 
@@ -574,6 +575,76 @@ class AppSettings(BaseSettings):
                     f"authenticated calls. Set FRONTEND_URL to the public "
                     f"frontend origin."
                 )
+
+    def _validate_infra_secrets(self) -> None:
+        """Refuse template placeholder or default values for infra credentials.
+
+        In production, the database, Redis, and object storage credentials
+        must not be placeholder values from the template (e.g., 'postgres',
+        'change_this_redis_password', 'techpulse-dev-secret').
+        """
+        _INFRA_PLACEHOLDERS = {
+            "postgres",
+            "change_this_redis_password",
+            "techpulse-dev-secret",
+            "change_me",
+            "changeit",
+            "replace_me",
+            "replaceme",
+            "placeholder",
+            "todo",
+            "secret",
+            "password",
+        }
+
+        # Check DATABASE_URL for placeholder passwords
+        for url_name, url in [("DATABASE_URL_ASYNC", self.DATABASE_URL_ASYNC), ("DATABASE_URL_SYNC", self.DATABASE_URL_SYNC)]:
+            if not url:
+                continue
+            # Extract password from URL (format: postgresql://user:pass@host:port/db)
+            import re
+            match = re.search(r'://[^:]+:([^@]+)@', url)
+            if match:
+                password = match.group(1)
+                if password.lower() in _INFRA_PLACEHOLDERS:
+                    raise RuntimeError(
+                        f"{url_name} contains a placeholder password '{password}' from the template. "
+                        f"Generate a unique random password for production."
+                    )
+
+        # Check Redis password
+        redis_pass = (self.REDIS_PASSWORD or "").strip()
+        if redis_pass.lower() in _INFRA_PLACEHOLDERS:
+            raise RuntimeError(
+                "REDIS_PASSWORD is a placeholder value from the template. Generate "
+                "a unique random password for production."
+            )
+
+        # Check S3 credentials
+        s3_keys = {
+            "S3_ACCESS_KEY_ID": (self.S3_ACCESS_KEY_ID or "").strip(),
+            "S3_SECRET_ACCESS_KEY": (self.S3_SECRET_ACCESS_KEY or "").strip(),
+            "S3_WORKER_ACCESS_KEY_ID": (self.S3_WORKER_ACCESS_KEY_ID or "").strip(),
+            "S3_WORKER_SECRET_ACCESS_KEY": (self.S3_WORKER_SECRET_ACCESS_KEY or "").strip(),
+        }
+        for name, value in s3_keys.items():
+            if value.lower() in _INFRA_PLACEHOLDERS:
+                raise RuntimeError(
+                    f"{name} is a placeholder value from the template. Generate "
+                    f"a unique random secret for production."
+                )
+
+        # API and worker storage credentials must differ
+        if (
+            s3_keys["S3_ACCESS_KEY_ID"]
+            and s3_keys["S3_ACCESS_KEY_ID"] == s3_keys["S3_WORKER_ACCESS_KEY_ID"]
+        ) or (
+            s3_keys["S3_SECRET_ACCESS_KEY"]
+            and s3_keys["S3_SECRET_ACCESS_KEY"] == s3_keys["S3_WORKER_SECRET_ACCESS_KEY"]
+        ):
+            raise RuntimeError(
+                "API and worker storage credentials must differ."
+            )
 
     def _validate_superuser_credentials(self) -> None:
         """Refuse to seed an admin from a template or trivially weak password.

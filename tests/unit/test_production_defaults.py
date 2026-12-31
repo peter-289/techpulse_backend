@@ -26,6 +26,13 @@ def _production_settings(**overrides):
         SECRET_KEY="production-secret-key-a-0123456789abcdef",
         EMAIL_VERIFY_SECRET="production-secret-key-b-0123456789abcdef",
         PASSWORD_RESET_SECRET="production-secret-key-c-0123456789abcdef",
+        DATABASE_URL_ASYNC="postgresql+asyncpg://user:prod-db-password@db:5432/techpulse",
+        DATABASE_URL_SYNC="postgresql+psycopg2://user:prod-db-password@db:5432/techpulse",
+        REDIS_PASSWORD="prod-redis-password",
+        S3_ACCESS_KEY_ID="prod-s3-access-key",
+        S3_SECRET_ACCESS_KEY="prod-s3-secret-key",
+        S3_WORKER_ACCESS_KEY_ID="prod-worker-access-key",
+        S3_WORKER_SECRET_ACCESS_KEY="prod-worker-secret-key",
     )
     values.update(overrides)
     return AppSettings(**values)
