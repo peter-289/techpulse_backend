@@ -30,6 +30,9 @@ def _request(headers: dict[str, str] | None = None, peer: str = "198.51.100.7") 
 
 
 class _ExplodingRedis:
+    async def eval(self, *args, **kwargs):
+        raise ConnectionError("redis is down")
+
     async def set(self, *args, **kwargs):
         raise ConnectionError("redis is down")
 
