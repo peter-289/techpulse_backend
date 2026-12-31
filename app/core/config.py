@@ -135,8 +135,12 @@ class AppSettings(BaseSettings):
     # (including the login brute-force limiter).
     # This is the single switch: docker-entrypoint.sh derives uvicorn's
     # --proxy-headers flag from it, so the server and application layers cannot
-    # disagree. See docs/adr/0015-proxy-header-trust-is-decided-in-one-place.md.
+    # disagree. The application also checks the connecting peer against
+    # FORWARDED_ALLOW_IPS before reading forwarded headers, so a direct client
+    # cannot spoof an address even when trust is enabled for the proxy.
+    # See docs/adr/0015-proxy-header-trust-is-decided-in-one-place.md.
     TRUST_PROXY_HEADERS: bool = False
+    FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
     # Deployment
     ENVIRONMENT: str = "development"

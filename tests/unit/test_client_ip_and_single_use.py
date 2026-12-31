@@ -59,14 +59,47 @@ class TestClientIp:
 
     def test_forwarded_headers_honoured_when_proxy_trusted(self, monkeypatch) -> None:
         monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "FORWARDED_ALLOW_IPS", "127.0.0.1")
         protection = AbuseProtection(redis_client=None)
-        assert protection.get_client_ip(_request({"x-forwarded-for": "203.0.113.9"})) == "203.0.113.9"
+        request = _request({"x-forwarded-for": "203.0.113.9"}, peer="127.0.0.1")
+        assert protection.get_client_ip(request) == "203.0.113.9"
 
     def test_forwarded_chain_uses_leftmost_hop(self, monkeypatch) -> None:
         monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "FORWARDED_ALLOW_IPS", "127.0.0.1")
         protection = AbuseProtection(redis_client=None)
-        request = _request({"x-forwarded-for": "203.0.113.9, 70.41.3.18, 150.172.238.178"})
+        request = _request(
+            {"x-forwarded-for": "203.0.113.9, 70.41.3.18, 150.172.238.178"},
+            peer="127.0.0.1",
+        )
         assert protection.get_client_ip(request) == "203.0.113.9"
+
+    def test_untrusted_peer_cannot_spoof_even_when_proxy_trust_enabled(
+        self, monkeypatch
+    ) -> None:
+        """A direct connection to the API must not choose its own forwarded IP.
+
+        TRUST_PROXY_HEADERS describes the deployment shape (there is a proxy),
+        not a licence to trust the header from every peer. Only the configured
+        proxy address may supply X-Forwarded-For / X-Real-IP.
+        """
+        monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "FORWARDED_ALLOW_IPS", "172.18.0.5")
+        protection = AbuseProtection(redis_client=None)
+
+        request = _request(
+            {"x-forwarded-for": "203.0.113.9", "x-real-ip": "203.0.113.9"},
+            peer="198.51.100.7",
+        )
+        assert protection.get_client_ip(request) == "198.51.100.7"
+
+    def test_wildcard_allow_ips_never_trusts_a_peer(self, monkeypatch) -> None:
+        monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "FORWARDED_ALLOW_IPS", "*")
+        protection = AbuseProtection(redis_client=None)
+
+        request = _request({"x-forwarded-for": "203.0.113.9"})
+        assert protection.get_client_ip(request) == "198.51.100.7"
 
     async def test_spoofing_cannot_reset_login_limiter(self, monkeypatch) -> None:
         """Regression: 12 spoofed attempts all bypassed the login rate limit."""
@@ -76,6 +109,26 @@ class TestClientIp:
         allowed = 0
         for index in range(LOGIN_POLICY.capacity * 2):
             request = _request({"x-forwarded-for": f"203.0.113.{index}"})
+            ip = protection.get_client_ip(request)
+            if await protection._allow(protection._login_key(ip, "admin"), LOGIN_POLICY):
+                allowed += 1
+
+        assert allowed == LOGIN_POLICY.capacity
+
+    async def test_forged_header_from_untrusted_peer_gets_no_new_bucket(
+        self, monkeypatch
+    ) -> None:
+        """Even with proxy trust on, only the configured proxy may set the IP."""
+        monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "FORWARDED_ALLOW_IPS", "127.0.0.1")
+        protection = AbuseProtection(redis_client=None)
+
+        allowed = 0
+        for index in range(LOGIN_POLICY.capacity * 2):
+            request = _request(
+                {"x-forwarded-for": f"203.0.113.{index}"},
+                peer="198.51.100.7",
+            )
             ip = protection.get_client_ip(request)
             if await protection._allow(protection._login_key(ip, "admin"), LOGIN_POLICY):
                 allowed += 1

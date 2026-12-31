@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import threading
 import time
@@ -258,7 +259,8 @@ class AbuseProtection:
         With the default (untrusted) setting the socket peer is used, which is
         the only address the client cannot choose itself.
         """
-        if settings.TRUST_PROXY_HEADERS:
+        peer = request.client.host if request.client else ""
+        if settings.TRUST_PROXY_HEADERS and self._is_trusted_proxy(peer):
             x_forwarded_for: str | None = request.headers.get("x-forwarded-for")
             if x_forwarded_for:
                 ip = x_forwarded_for.split(",")[0].strip()
@@ -269,4 +271,35 @@ class AbuseProtection:
             if x_real_ip:
                 return x_real_ip.strip()
 
-        return request.client.host if request.client else ""
+        return peer
+
+    @staticmethod
+    def _is_trusted_proxy(peer: str) -> bool:
+        """Whether the connecting peer is one of the configured proxies.
+
+        ``FORWARDED_ALLOW_IPS`` has the same shape uvicorn accepts: a
+        comma-separated list of addresses/CIDRs. ``*`` is deliberately never
+        honoured, matching docker-entrypoint.sh's refusal to start with it.
+        """
+        if not peer:
+            return False
+        allowed = (settings.FORWARDED_ALLOW_IPS or "").strip()
+        if not allowed:
+            return False
+        try:
+            peer_ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        if isinstance(peer_ip, ipaddress.IPv6Address) and peer_ip.ipv4_mapped:
+            peer_ip = peer_ip.ipv4_mapped
+        for entry in allowed.split(","):
+            network = entry.strip()
+            if not network or network == "*":
+                continue
+            try:
+                parsed = ipaddress.ip_network(network, strict=False)
+            except ValueError:
+                continue
+            if peer_ip in parsed:
+                return True
+        return False
