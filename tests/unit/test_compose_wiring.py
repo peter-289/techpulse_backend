@@ -264,3 +264,34 @@ class TestSharedImage:
         """The `<<: *backend-image` merge must actually land."""
         for name in ("api", "migrate"):
             assert "build" in services[name], f"{name} lost the shared build anchor"
+
+
+class TestFrontendEntryPoint:
+    def test_frontend_is_built_from_the_sibling_repository(self, services: dict) -> None:
+        frontend = services.get("frontend")
+        assert frontend, "the nginx frontend service is missing"
+        build = frontend.get("build") or {}
+        assert build.get("context") == "../techpulse_frontend"
+        assert build.get("dockerfile") == "Dockerfile"
+
+    def test_frontend_is_published_on_its_own_port(self, services: dict) -> None:
+        ports = services["frontend"].get("ports") or []
+        assert len(ports) == 1
+        assert "8080" in str(ports[0])
+
+    def test_api_trusts_forwarded_headers_only_from_the_frontend_address(
+        self, compose: dict, services: dict
+    ) -> None:
+        frontend = services["frontend"]
+        address = frontend["networks"]["default"]["ipv4_address"]
+        assert address == "172.30.0.10"
+        subnet = compose["networks"]["default"]["ipam"]["config"][0]["subnet"]
+        assert address.rsplit(".", 1)[0] in subnet
+
+        environment = services["api"]["environment"]
+        assert environment["TRUST_PROXY_HEADERS"] == "true"
+        assert environment["FORWARDED_ALLOW_IPS"] == address
+
+    def test_frontend_waits_for_a_healthy_api(self, services: dict) -> None:
+        deps = services["frontend"].get("depends_on") or {}
+        assert deps.get("api") == {"condition": "service_healthy"}

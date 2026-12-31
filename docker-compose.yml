@@ -104,6 +104,10 @@ services:
       # startup if they are missing. Production buckets come from IaC and run
       # with the flag off; ensure_buckets refuses when it is off.
       S3_AUTO_CREATE_BUCKETS: "true"
+      # nginx is the sole public entry point and overwrites the forwarding
+      # headers before proxying. Trust them only from its fixed compose address.
+      TRUST_PROXY_HEADERS: "true"
+      FORWARDED_ALLOW_IPS: "172.30.0.10"
       # Named volumes are seeded from the image, which creates this directory
       # owned by appuser. Without that the volume is root-owned and the
       # process cannot create its log file at import time.
@@ -124,6 +128,24 @@ services:
     # Let the background loops in the lifespan drain on shutdown rather than
     # being cut off at the default 10s.
     stop_grace_period: 30s
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ../techpulse_frontend
+      dockerfile: Dockerfile
+    image: techpulse-frontend:latest
+    container_name: techpulse-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_HOST_PORT:-8080}:8080"
+    networks:
+      default:
+        # Fixed so the API can allow forwarded headers only from this proxy.
+        ipv4_address: 172.30.0.10
+    depends_on:
+      api:
+        condition: service_healthy
     logging: *default-logging
 
   redis:
@@ -263,6 +285,13 @@ services:
       retries: 10
     logging: *default-logging
 
+
+networks:
+  default:
+    name: techpulse_network
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
 
 volumes:
   postgres_data:
