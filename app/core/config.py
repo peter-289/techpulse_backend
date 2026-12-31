@@ -150,13 +150,16 @@ class AppSettings(BaseSettings):
     def api_docs_enabled(self) -> bool:
         """Whether /docs, /redoc and /openapi.json are served.
 
-        Off in production so the full route surface is not published. An
-        explicit SERVE_API_DOCS overrides the environment either way, which is
-        what lets the surface test pin those routes without depending on it.
+        Always off in production so the full route surface is not published;
+        no environment variable can turn it back on there. Outside production
+        an explicit SERVE_API_DOCS overrides the default, which keeps local
+        development and tests able to toggle the docs surface.
         """
+        if self.is_production:
+            return False
         if self.SERVE_API_DOCS is not None:
             return self.SERVE_API_DOCS
-        return not self.is_production
+        return True
 
     @property
     def REDIS_URL(self) -> str:
@@ -186,7 +189,7 @@ class AppSettings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_USE_TLS: bool = False
     SMTP_USE_SSL: bool = False
-    SMTP_VALIDATE_CERTS: bool = False
+    SMTP_VALIDATE_CERTS: bool = True
 
     # URLs
     BASE_URL: str = "http://127.0.0.1:8000"
@@ -307,7 +310,7 @@ class AppSettings(BaseSettings):
     # as their own one-shot step (the `migrate` service in docker-compose.yml),
     # not from the application lifecycle, so that a restart or a rolling deploy
     # can never run a migration as a side effect of starting a web worker.
-    SUPERUSER_SEED_ENABLED: bool = True
+    SUPERUSER_SEED_ENABLED: bool = False
     SUPERUSER_FULL_NAME: str = ""
     SUPERUSER_USERNAME: str = ""
     SUPERUSER_EMAIL: str = ""
@@ -317,7 +320,7 @@ class AppSettings(BaseSettings):
     # Session cookies
     ACCESS_COOKIE_NAME: str = "tp_access"
     REFRESH_COOKIE_NAME: str = "tp_refresh"
-    COOKIE_SECURE: bool = False
+    COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: str = "lax"
     COOKIE_DOMAIN: str | None = None
     ACCESS_COOKIE_PATH: str = "/"
@@ -390,6 +393,12 @@ class AppSettings(BaseSettings):
         # Mail management
         self.SMTP_HOST = _normalize_smtp_host(self.SMTP_HOST)
 
+        # Production cannot opt back into insecure defaults. Local development
+        # stays convenient via the http normalization below.
+        if self.is_production:
+            self.SERVE_API_DOCS = False
+            self.SMTP_VALIDATE_CERTS = True
+
         # Cookie management
         self.COOKIE_SAMESITE = (self.COOKIE_SAMESITE or "lax").lower()
         cookie_domain = (self.COOKIE_DOMAIN or "").strip()
@@ -400,7 +409,9 @@ class AppSettings(BaseSettings):
         is_local_http = (self.BACKEND_URL or "").lower().startswith("http://") or (
             self.FRONTEND_URL or ""
         ).lower().startswith("http://")
-        if is_local_http:
+        if self.is_production:
+            self.COOKIE_SECURE = True
+        elif is_local_http:
             self.COOKIE_SECURE = False
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             self.COOKIE_SAMESITE = "lax"
