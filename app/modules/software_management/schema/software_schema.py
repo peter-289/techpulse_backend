@@ -75,7 +75,9 @@ class ArtifactBrowserResponse(ArtifactResponse):
     version: SemVer
     file_name: str
     scan_status: str
-    quarantine_reason: str | None = None
+    # quarantine_reason is deliberately absent: the artifact routes do not
+    # carry quarantine, vendor or error detail. Scan outcomes reach clients as
+    # the security views' decided display states, not as raw internals.
     created_at: datetime
     updated_at: datetime
 

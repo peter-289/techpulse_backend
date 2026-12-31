@@ -22,7 +22,12 @@ from uuid import UUID
 
 @dataclass(frozen=True, slots=True)
 class ArtifactDirectoryEntry:
-    """One artifact the viewer may see, as the directory reports it."""
+    """One artifact the viewer may see, as the directory reports it.
+
+    ``version_status`` and ``scan_completed_at`` feed the display-state
+    decision: "published" additionally requires a published version, and the
+    row reports when the scan actually finished.
+    """
 
     artifact_id: UUID
     software_id: UUID
@@ -36,23 +41,41 @@ class ArtifactDirectoryEntry:
     status: str
     scan_status: str
     quarantine_reason: str | None
+    version_status: str
+    scan_completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
 
 @runtime_checkable
 class ArtifactDirectory(Protocol):
-    """The artifact projection the scan views list, already viewer-filtered."""
+    """The artifact projection the scan views list, owner-filtered.
+
+    The directory returns only artifacts the viewer owns; a public package
+    owned by someone else is not the viewer's scan record and must not appear
+    in these views.
+    """
 
     async def list_artifacts(
         self,
         *,
         viewer_id: UUID,
-        limit: int,
+        limit: int | None,
         software_id: UUID | None = None,
         version_id: UUID | None = None,
         artifact_id: UUID | None = None,
     ) -> list[ArtifactDirectoryEntry]: ...
+
+    async def get_artifact(
+        self, *, artifact_id: UUID
+    ) -> ArtifactDirectoryEntry | None:
+        """One artifact by id, owner filter omitted.
+
+        The service calls this only for an administrator reviewing a single
+        scan record; every other read goes through ``list_artifacts``, which
+        is owner-filtered.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +90,7 @@ class ScanStateEntry:
     report_ref: str | None
     created_at: datetime
     completed_at: datetime | None
+    updated_at: datetime
 
 
 @runtime_checkable

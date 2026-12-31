@@ -128,7 +128,6 @@ async def list_artifacts(
             content_type=item.content_type,
             status=item.status,
             scan_status=item.scan_status,
-            quarantine_reason=item.quarantine_reason,
             created_at=item.created_at,
             updated_at=item.updated_at,
         )

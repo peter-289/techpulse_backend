@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
-from contextlib import AbstractContextManager
-from typing import Callable, Protocol
+from collections.abc import (
+    Callable,  # pyright: ignore[reportUnusedImport]
+    Iterable,
+)
+from typing import Protocol
 
 from app.modules.scanning.domain.ports import (
     QuarantineReadPort,
-    ScanRequest,
     ScannerAdmission,
     ScannerRelayClient,
+    ScanRequest,
 )
 
 

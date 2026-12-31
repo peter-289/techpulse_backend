@@ -121,16 +121,42 @@ class ISoftwareRepository(Protocol):
         self,
         *,
         viewer_id: UUID,
-        limit: int = 50,
+        limit: int | None = 50,
         software_id: UUID | None = None,
         version_id: UUID | None = None,
         artifact_id: UUID | None = None,
         status: str | None = None,
         search: str | None = None,
     ) -> list[ArtifactBrowserItem]:
-        """Return lifecycle-aware artifact projections visible to a user."""
+        """Return lifecycle-aware artifact projections owned by the viewer.
+
+        Owner-only by design: every caller is a private workspace or security
+        view, and neither may list another owner's artifacts just because the
+        package is public. The public catalogue is served by
+        ``search_candidates``/``list_marketplace``, and downloads by
+        ``get``/``download_url``, none of which pass through here.
+
+        ``limit=None`` removes the row cap; callers that order or page the
+        results in application code (the security scan views sort by bucket
+        before paginating) need the whole owned set, not a first page of it.
+        """
         raise NotImplementedError(
             "list_artifacts must be implemented by the repository adapter."
+        )
+
+    async def get_artifact_projection(
+        self, *, artifact_id: UUID
+    ) -> ArtifactBrowserItem | None:
+        """Return one artifact's projection regardless of owner.
+
+        The owner-less counterpart of ``list_artifacts``, for the one read
+        that is allowed across owners: an administrator reviewing a single
+        scan record. The authorization decision belongs to the caller (the
+        security service checks ``is_admin`` before using this); the
+        repository supplies the row, not the verdict.
+        """
+        raise NotImplementedError(
+            "get_artifact_projection must be implemented by the repository adapter."
         )
 
     async def soft_delete(self, software_id: UUID) -> None:

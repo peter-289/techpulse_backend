@@ -64,14 +64,78 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
         self,
         *,
         viewer_id: UUID,
-        limit: int = 50,
+        limit: int | None = 50,
         software_id: UUID | None = None,
         version_id: UUID | None = None,
         artifact_id: UUID | None = None,
         status: str | None = None,
         search: str | None = None,
     ) -> list[ArtifactBrowserItem]:
-        """List visible artifacts with the latest durable scan state."""
+        """List the viewer's own artifacts with the latest durable scan state.
+
+        Owner-only: this projection backs the workspace artifact list and the
+        security scan views, both of which are private to their owner. Public
+        visibility is a catalogue and download concern (``search_candidates``,
+        ``list_marketplace``, ``download_url``) and never widened this query.
+        """
+        stmt = self._artifact_projection_statement(
+            owner_id=str(viewer_id),
+            software_id=software_id,
+            version_id=version_id,
+            artifact_id=artifact_id,
+            status=status,
+            search=search,
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        try:
+            return self._render_artifact_rows(await self.session.execute(stmt))
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to list artifact projections."
+            ) from exc
+
+    async def get_artifact_projection(
+        self, *, artifact_id: UUID
+    ) -> ArtifactBrowserItem | None:
+        """One artifact's projection, owner filter omitted.
+
+        Used only after the caller has established the viewer is an
+        administrator (the security service's single-record read); see the
+        port for why the authorization decision stays with the caller.
+        """
+        stmt = self._artifact_projection_statement(
+            owner_id=None,
+            software_id=None,
+            version_id=None,
+            artifact_id=artifact_id,
+            status=None,
+            search=None,
+        ).limit(1)
+        try:
+            rows = self._render_artifact_rows(await self.session.execute(stmt))
+            return rows[0] if rows else None
+        except SQLAlchemyError as exc:
+            raise RepositoryUnavailableError(
+                "Failed to load artifact projection."
+            ) from exc
+
+    def _artifact_projection_statement(
+        self,
+        *,
+        owner_id: str | None,
+        software_id: UUID | None,
+        version_id: UUID | None,
+        artifact_id: UUID | None,
+        status: str | None,
+        search: str | None,
+    ):
+        """The shared artifact-projection SELECT, optionally owner-filtered.
+
+        One statement builder behind both read methods so the projection
+        columns, the joins and the scan-state subquery cannot drift between
+        the owner-filtered list and the admin's single-record read.
+        """
         latest_scan_state = (
             select(ScanJobModel.state)
             .where(ScanJobModel.artifact_id == SoftwareArtifactModel.id)
@@ -91,16 +155,11 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
                 SoftwareVersionModel.id == SoftwareArtifactModel.version_id,
             )
             .join(SoftwareModel, SoftwareModel.id == SoftwareVersionModel.software_id)
-            .where(
-                SoftwareArtifactModel.status != "DELETED",
-                or_(
-                    SoftwareModel.owner_id == str(viewer_id),
-                    SoftwareModel.visibility == SoftwareVisibility.PUBLIC,
-                ),
-            )
+            .where(SoftwareArtifactModel.status != "DELETED")
             .order_by(SoftwareArtifactModel.created_at.desc())
-            .limit(limit)
         )
+        if owner_id is not None:
+            stmt = stmt.where(SoftwareModel.owner_id == owner_id)
         if software_id is not None:
             stmt = stmt.where(SoftwareModel.id == str(software_id))
         if version_id is not None:
@@ -117,37 +176,37 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
                     SoftwareModel.name.ilike(pattern),
                 )
             )
-        try:
-            result = await self.session.execute(stmt)
-            items = []
-            for artifact, version, software, scan_state in result.all():
-                items.append(
-                    ArtifactBrowserItem(
-                        artifact_id=UUID(artifact.id),
-                        software_id=UUID(software.id),
-                        software_name=software.name,
-                        version_id=UUID(version.id),
-                        version=version.version,
-                        filename=artifact.file_name,
-                        size_bytes=artifact.size_bytes,
-                        sha256=artifact.file_hash,
-                        content_type=artifact.content_type,
-                        status=artifact.status.lower(),
-                        scan_status=scan_state
-                        or {
-                            "active": "completed",
-                            "quarantined": "completed",
-                        }.get(artifact.status.lower(), "queued"),
-                        quarantine_reason=artifact.quarantine_reason,
-                        created_at=artifact.created_at,
-                        updated_at=artifact.updated_at,
-                    )
+        return stmt
+
+    @staticmethod
+    def _render_artifact_rows(result) -> list[ArtifactBrowserItem]:
+        items = []
+        for artifact, version, software, scan_state in result.all():
+            items.append(
+                ArtifactBrowserItem(
+                    artifact_id=UUID(artifact.id),
+                    software_id=UUID(software.id),
+                    software_name=software.name,
+                    version_id=UUID(version.id),
+                    version=version.version,
+                    filename=artifact.file_name,
+                    size_bytes=artifact.size_bytes,
+                    sha256=artifact.file_hash,
+                    content_type=artifact.content_type,
+                    status=artifact.status.lower(),
+                    scan_status=scan_state
+                    or {
+                        "active": "completed",
+                        "quarantined": "completed",
+                    }.get(artifact.status.lower(), "queued"),
+                    quarantine_reason=artifact.quarantine_reason,
+                    version_status=version.status,
+                    scan_completed_at=artifact.scan_completed_at,
+                    created_at=artifact.created_at,
+                    updated_at=artifact.updated_at,
                 )
-            return items
-        except SQLAlchemyError as exc:
-            raise RepositoryUnavailableError(
-                "Failed to list artifact projections."
-            ) from exc
+            )
+        return items
 
 
     # ─── Single item operations ───

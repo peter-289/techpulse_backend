@@ -62,7 +62,12 @@ class OwnedSoftwareCard:
 
 @dataclass(frozen=True, slots=True)
 class ArtifactBrowserItem:
-    """Read projection used by the artifact browser, not an ORM row."""
+    """Read projection used by the artifact browser, not an ORM row.
+
+    ``version_status`` and ``scan_completed_at`` are carried for readers that
+    render scan outcomes (the security context's scan views); the workspace
+    artifact list does not display them.
+    """
 
     artifact_id: UUID
     software_id: UUID
@@ -76,6 +81,8 @@ class ArtifactBrowserItem:
     status: str
     scan_status: str
     quarantine_reason: str | None
+    version_status: str
+    scan_completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
 

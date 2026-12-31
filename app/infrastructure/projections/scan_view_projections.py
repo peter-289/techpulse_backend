@@ -37,7 +37,7 @@ class SoftwareArtifactDirectory:
         self,
         *,
         viewer_id: UUID,
-        limit: int,
+        limit: int | None,
         software_id: UUID | None = None,
         version_id: UUID | None = None,
         artifact_id: UUID | None = None,
@@ -49,25 +49,34 @@ class SoftwareArtifactDirectory:
             version_id=version_id,
             artifact_id=artifact_id,
         )
-        return [
-            ArtifactDirectoryEntry(
-                artifact_id=item.artifact_id,
-                software_id=item.software_id,
-                software_name=item.software_name,
-                version_id=item.version_id,
-                version=item.version,
-                filename=item.filename,
-                size_bytes=item.size_bytes,
-                sha256=item.sha256,
-                content_type=item.content_type,
-                status=item.status,
-                scan_status=item.scan_status,
-                quarantine_reason=item.quarantine_reason,
-                created_at=item.created_at,
-                updated_at=item.updated_at,
-            )
-            for item in items
-        ]
+        return [self._entry(item) for item in items]
+
+    async def get_artifact(
+        self, *, artifact_id: UUID
+    ) -> ArtifactDirectoryEntry | None:
+        item = await self._software.get_artifact_projection(artifact_id=artifact_id)
+        return self._entry(item) if item is not None else None
+
+    @staticmethod
+    def _entry(item) -> ArtifactDirectoryEntry:
+        return ArtifactDirectoryEntry(
+            artifact_id=item.artifact_id,
+            software_id=item.software_id,
+            software_name=item.software_name,
+            version_id=item.version_id,
+            version=item.version,
+            filename=item.filename,
+            size_bytes=item.size_bytes,
+            sha256=item.sha256,
+            content_type=item.content_type,
+            status=item.status,
+            scan_status=item.scan_status,
+            quarantine_reason=item.quarantine_reason,
+            version_status=item.version_status,
+            scan_completed_at=item.scan_completed_at,
+            created_at=item.created_at,
+            updated_at=item.updated_at,
+        )
 
 
 class ScanStateDirectoryAdapter:
@@ -97,4 +106,5 @@ class ScanStateDirectoryAdapter:
             report_ref=job.report_ref,
             created_at=job.created_at,
             completed_at=job.completed_at,
+            updated_at=job.updated_at,
         )

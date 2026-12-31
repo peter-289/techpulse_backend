@@ -73,7 +73,9 @@ EXPECTED_ROUTES: list[tuple[str, str, str]] = [
     ('POST', '/api/v1/categories/{category_id}/restore', '200'),
     ('POST', '/api/v1/resources', '201'),
     ('POST', '/api/v1/software-management/upload', '201'),
-    ('POST', '/api/v1/security/scan', '202'),
+    # Declared 501, not 202: the rescan handler has no worker behind it, and
+    # the route's own docstring contract is "accepted by nobody".
+    ('POST', '/api/v1/security/scan', '501'),
     ('POST', '/api/v1/software-management/{software_id}/versions/upload', '201'),
     ('POST', '/api/v1/software-management/{software_id}/versions/{version}/deprecate', '202'),
     ('POST', '/api/v1/software-management/{software_id}/versions/{version}/archive', '202'),
