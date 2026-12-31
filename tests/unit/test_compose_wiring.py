@@ -295,3 +295,24 @@ class TestFrontendEntryPoint:
     def test_frontend_waits_for_a_healthy_api(self, services: dict) -> None:
         deps = services["frontend"].get("depends_on") or {}
         assert deps.get("api") == {"condition": "service_healthy"}
+
+
+class TestPortExposure:
+    def test_only_the_frontend_is_published_in_production(self, services: dict) -> None:
+        published = {
+            name: svc["ports"]
+            for name, svc in services.items()
+            if svc.get("ports")
+        }
+        assert set(published) == {"frontend"}, (
+            "production must expose only the nginx entry point, but these "
+            f"services publish host ports: {sorted(published)}"
+        )
+
+    def test_dev_override_publishes_the_local_ports(self) -> None:
+        dev_path = ROOT / "docker-compose.dev.yml"
+        assert dev_path.exists(), "the local-development override is missing"
+        dev_compose = yaml.safe_load(dev_path.read_text())
+        dev_services = dev_compose.get("services", {})
+        assert set(dev_services) == {"db", "api", "redis", "rustfs", "mailhog"}
+        assert all(svc.get("ports") for svc in dev_services.values())

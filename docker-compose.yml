@@ -15,8 +15,12 @@
 # `service_completed_successfully`, so a failed migration stops the deploy
 # before any web process starts, and leaves the previous revision in place.
 #
-#   docker compose up -d --build            # everything needed in production
-#   docker compose --profile dev up -d      # additionally: mailhog + pgadmin
+# Production publishes ONLY the frontend nginx port. Database, Redis, object
+# storage and API ports are exposed only by the local-development override:
+#
+#   docker compose up -d --build                                      # production shape
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#   docker compose --profile dev up -d                                 # + mailhog
 
 name: techpulse
 
@@ -45,8 +49,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
-    ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -112,8 +114,6 @@ services:
       # owned by appuser. Without that the volume is root-owned and the
       # process cannot create its log file at import time.
       LOG_DIR: /app/logs
-    ports:
-      - "${BACKEND_HOST_PORT:-8000}:8000"
     volumes:
       # Log files only. Artifacts live in rustfs_data, not in the API
       # container's layer.
@@ -158,8 +158,6 @@ services:
       - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-    ports:
-      - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -251,9 +249,6 @@ services:
     container_name: techpulse-mailhog
     restart: unless-stopped
     profiles: ["dev"]
-    ports:
-      - "${MAILHOG_SMTP_HOST_PORT:-1025}:1025"
-      - "${MAILHOG_UI_HOST_PORT:-8025}:8025"
     logging: *default-logging
 
    # Local development only, behind the `dev` profile. The password is read
@@ -273,9 +268,6 @@ services:
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-techpulse}
       RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-techpulse-dev-secret}
-    ports:
-      - "${S3_HOST_PORT:-9000}:9000"
-      - "${S3_CONSOLE_HOST_PORT:-9001}:9001"
     volumes:
       - rustfs_data:/data
     healthcheck:
