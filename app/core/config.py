@@ -30,6 +30,24 @@ _PLACEHOLDER_PASSWORDS = {
 
 _MIN_SUPERUSER_PASSWORD_LENGTH = 12
 
+
+def validate_superuser_password(password: str) -> None:
+    """Reject placeholder or trivially short administrator passwords."""
+    value = (password or "").strip()
+    if not value:
+        raise RuntimeError("SUPERUSER_PASSWORD must be set.")
+    if value.lower() in _PLACEHOLDER_PASSWORDS:
+        raise RuntimeError(
+            "SUPERUSER_PASSWORD is a placeholder value. It would seed an "
+            "administrator account reachable with a password published in "
+            "the template. Set a real one."
+        )
+    if len(value) < _MIN_SUPERUSER_PASSWORD_LENGTH:
+        raise RuntimeError(
+            f"SUPERUSER_PASSWORD must be at least "
+            f"{_MIN_SUPERUSER_PASSWORD_LENGTH} characters."
+        )
+
 #: Values shipped in templates or commonly pasted into deployments. They pass
 #: the length check, so the production validator has to refuse them by value.
 _PLACEHOLDER_SECRETS = {
@@ -308,7 +326,9 @@ class AppSettings(BaseSettings):
     AI_TIMEOUT_SECONDS: float = 8.0
     TRANSCRIPTION_BASE_URL: str = ""
 
-    # Startup superuser seeding
+    # Administrator bootstrap defaults for the one-off command
+    # `python -m app.infrastructure.scripts.superuser_seeder`. The application
+    # lifespan does not seed or update accounts on start-up.
     #
     # There is deliberately no STARTUP_RUN_MIGRATIONS here. Schema changes run
     # as their own one-shot step (the `migrate` service in docker-compose.yml),
@@ -570,21 +590,10 @@ class AppSettings(BaseSettings):
 
         password = (self.SUPERUSER_PASSWORD or "").strip()
         if not password:
-            # seed_superuser skips and warns; not an error.
+            # The one-off bootstrap command reports this itself.
             return
 
-        if password.lower() in _PLACEHOLDER_PASSWORDS:
-            raise RuntimeError(
-                "SUPERUSER_PASSWORD is a placeholder value. It would seed an "
-                "administrator account reachable with a password published in "
-                "the template. Set a real one, or set SUPERUSER_SEED_ENABLED=false."
-            )
-        if len(password) < _MIN_SUPERUSER_PASSWORD_LENGTH:
-            raise RuntimeError(
-                f"SUPERUSER_PASSWORD must be at least "
-                f"{_MIN_SUPERUSER_PASSWORD_LENGTH} characters when "
-                f"SUPERUSER_SEED_ENABLED is true."
-            )
+        validate_superuser_password(password)
 
 
 settings = AppSettings()
