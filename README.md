@@ -245,8 +245,8 @@ Alembic operations such as `status`, `upgrade`, `downgrade`, `revision`, and
 - The service exposes `/` and `/health` at the root, and includes routers for
   authentication, users, support chat, projects, resources, analytics, software
   management, billing, and admin/security workflows.
-- Static frontend assets are mounted in production if a build directory is
-  present.
+- The frontend is served by the nginx service in `docker-compose.yml`; the API
+  does not mount a static build directory.
 
 # Notes
 - This project was mainly for learning purposes only, not anything serious😀🫡
