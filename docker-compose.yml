@@ -81,6 +81,9 @@ services:
       # run without this acknowledgement. Defaults to off: a deploy must opt in
       # rather than lose data by omission. Set to 1 once a backup exists.
       TECHPULSE_ALLOW_DESTRUCTIVE_MIGRATIONS: ${TECHPULSE_ALLOW_DESTRUCTIVE_MIGRATIONS:-0}
+      # Production validation rejects WORKER_POOL=all, including in processes
+      # that never run a scan worker, because they all load the same settings.
+      WORKER_POOL: transfer
     depends_on:
       db:
         condition: service_healthy
@@ -110,6 +113,9 @@ services:
       # headers before proxying. Trust them only from its fixed compose address.
       TRUST_PROXY_HEADERS: "true"
       FORWARDED_ALLOW_IPS: "172.30.0.10"
+      # This process serves HTTP; it does not run a scan worker pool, but the
+      # shared config still rejects the development default "all" in production.
+      WORKER_POOL: transfer
       # Named volumes are seeded from the image, which creates this directory
       # owned by appuser. Without that the volume is root-owned and the
       # process cannot create its log file at import time.
@@ -124,7 +130,7 @@ services:
       redis:
         condition: service_healthy
       rustfs:
-        condition: service_started
+        condition: service_healthy
     # Let the background loops in the lifespan drain on shutdown rather than
     # being cut off at the default 10s.
     stop_grace_period: 30s
@@ -183,15 +189,28 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      WORKER_POOL: transfer
 
     entrypoint: ["arq", "app.workers.email_worker.WorkerSettings"]
 
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
 
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
     stop_grace_period: 30s
     logging: *default-logging
@@ -212,10 +231,24 @@ services:
       WORKER_POOL: transfer
     entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.TransferWorkerSettings"]
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     stop_grace_period: 60s
     logging: *default-logging
 
@@ -231,10 +264,24 @@ services:
       WORKER_POOL: control
     entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.ControlWorkerSettings"]
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     stop_grace_period: 45s
     logging: *default-logging
 

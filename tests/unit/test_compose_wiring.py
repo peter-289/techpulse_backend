@@ -297,6 +297,57 @@ class TestFrontendEntryPoint:
         assert deps.get("api") == {"condition": "service_healthy"}
 
 
+class TestServiceReadiness:
+    def test_workers_wait_for_schema_and_dependencies(self, services: dict) -> None:
+        for name in ("email-worker", "scanning-transfer-worker", "scanning-control-worker"):
+            deps = services[name].get("depends_on") or {}
+            assert deps.get("db", {}).get("condition") == "service_healthy", name
+            assert deps.get("migrate", {}).get("condition") == "service_completed_successfully", name
+            assert deps.get("redis", {}).get("condition") == "service_healthy", name
+
+    def test_scanning_workers_wait_for_object_storage(self, services: dict) -> None:
+        for name in ("scanning-transfer-worker", "scanning-control-worker"):
+            deps = services[name].get("depends_on") or {}
+            assert deps.get("rustfs", {}).get("condition") == "service_healthy", name
+
+    def test_api_waits_for_object_storage_to_be_healthy(self, services: dict) -> None:
+        deps = services["api"].get("depends_on") or {}
+        assert deps.get("rustfs", {}).get("condition") == "service_healthy"
+
+    def test_long_running_services_have_healthchecks(self, services: dict) -> None:
+        for name in (
+            "db",
+            "redis",
+            "rustfs",
+            "api",
+            "frontend",
+            "email-worker",
+            "scanning-transfer-worker",
+            "scanning-control-worker",
+        ):
+            healthcheck = services[name].get("healthcheck") or {}
+            if name == "api":
+                # Provided by the image Dockerfile.
+                assert "HEALTHCHECK" in DOCKERFILE_PATH.read_text()
+                continue
+            if name == "frontend":
+                # Provided by the frontend image Dockerfile.
+                frontend_dockerfile = ROOT.parent / "techpulse_frontend" / "Dockerfile"
+                assert "HEALTHCHECK" in frontend_dockerfile.read_text()
+                continue
+            assert healthcheck.get("disable") is not True, name
+            assert healthcheck.get("test"), name
+
+    def test_production_services_never_inherit_worker_pool_all(self, services: dict) -> None:
+        for name, svc in services.items():
+            if name in {"frontend", "db", "redis", "rustfs", "mailhog"}:
+                continue
+            if not (svc.get("build") or svc.get("image", "").startswith("techpulse-backend")):
+                continue
+            environment = svc.get("environment") or {}
+            assert environment.get("WORKER_POOL") in {"transfer", "control"}, name
+
+
 class TestPortExposure:
     def test_only_the_frontend_is_published_in_production(self, services: dict) -> None:
         published = {
