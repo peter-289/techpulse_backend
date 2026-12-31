@@ -29,6 +29,12 @@ logger = logging.getLogger(__name__)
 # a missing user and ~280ms for a real one, which enumerates accounts.
 _DUMMY_PASSWORD_HASH: str | None = None
 
+# One response for every unthrottled reset request, whether the account exists
+# or not, so the endpoint cannot be used to enumerate accounts.
+_PASSWORD_RESET_GENERIC_RESPONSE = (
+    "If the e-mail is registered, you will receive a reset link."
+)
+
 
 def _dummy_password_hash() -> str:
     """Lazily compute (once) a throwaway hash for constant-time login."""
@@ -186,26 +192,29 @@ class AuthService:
         return refresh_token, session
 
     # Request password reset and apply rate limiting.
-    async def request_password_reset(self, email: str) -> str:
-        """Request password reset and apply rate limt."""
-        await self._abuse.guard_password_reset(email)
-        return await self._request_password_reset(email=email)
+    async def request_password_reset(self, email: str, ip_address: str) -> str:
+        """Request password reset and apply IP and inbox rate limits."""
+        normalized_email = (email or "").strip().lower()
+        await self._abuse.guard_password_reset(
+            ip=ip_address, email=normalized_email
+        )
+        return await self._request_password_reset(email=normalized_email)
 
     # Request password reset
     async def _request_password_reset(self, email: str) -> str:
         # Intentional generic response to avoid account enumeration.
         normalized_email = (email or "").strip().lower()
         if not normalized_email:
-            return "If the e-mail is registered, you will receive a reset link."
+            return _PASSWORD_RESET_GENERIC_RESPONSE
 
         # Placeholder for future email validity integration.
         if not self._is_email_valid_for_delivery(normalized_email):
-            return "If the e-mail is registered, you will receive a reset link."
+            return _PASSWORD_RESET_GENERIC_RESPONSE
 
         async with self.uow.read_only():
             user = await self.uow.user_repo.get_user_by_email(normalized_email)
         if not user:
-            return "If the e-mail is registered, you will receive a reset link."
+            return _PASSWORD_RESET_GENERIC_RESPONSE
 
         # Create a password reset token
         token = self._tokens.create_password_reset_token(user.id)
@@ -215,7 +224,7 @@ class AuthService:
             name=user.full_name,
         )
         logger.info("[password reset] Email enqueued")
-        return "If email is registered you will recieve an email with a reset link."
+        return _PASSWORD_RESET_GENERIC_RESPONSE
 
     async def reset_password(
         self, token: str, new_password: str, confirm_password: str

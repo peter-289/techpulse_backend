@@ -43,6 +43,10 @@ PASSWORD_RESET_POLICY = _policy_from_settings(
     settings.AUTH_PASSWORD_RESET_REQUEST_RATE_LIMIT,
     settings.AUTH_PASSWORD_RESET_REQUEST_WINDOW_SECONDS,
 )
+PASSWORD_RESET_CONFIRM_POLICY = _policy_from_settings(
+    settings.AUTH_PASSWORD_RESET_CONFIRM_RATE_LIMIT,
+    settings.AUTH_PASSWORD_RESET_CONFIRM_WINDOW_SECONDS,
+)
 OTP_POLICY = RateLimitPolicy(capacity=1, refill_rate=1 / 3600)
 SESSION_POLICY = _policy_from_settings(
     settings.AUTH_REFRESH_RATE_LIMIT, settings.AUTH_REFRESH_WINDOW_SECONDS
@@ -89,7 +93,16 @@ class AbuseProtection:
         return f"abuse:registration:{self._hash(ip)}"
 
     def _password_reset_key(self, email: str) -> str:
-        return f"abuse:password_reset:{self._hash(email)}"
+        # Normalise before hashing so casing or surrounding whitespace cannot
+        # mint a fresh bucket for the same inbox.
+        normalized = (email or "").strip().lower()
+        return f"abuse:password_reset:email:{self._hash(normalized)}"
+
+    def _password_reset_ip_key(self, ip: str) -> str:
+        return f"abuse:password_reset:ip:{self._hash(ip)}"
+
+    def _password_reset_confirm_key(self, ip: str) -> str:
+        return f"abuse:password_reset_confirm:{self._hash(ip)}"
 
     # TODO: Implement OTP
     def _otp_key(self, email: str) -> str:
@@ -182,13 +195,33 @@ class AbuseProtection:
                 "Too many registration attempts! Please try again later."
             )
 
-    async def guard_password_reset(self, email: str) -> None:
-        """Password reset rate limiter"""
+    async def guard_password_reset(self, ip: str, email: str) -> None:
+        """Password reset request limiter.
+
+        Two independent buckets are required: per-IP stops one client spraying
+        many addresses, while per-email stops many clients targeting one inbox.
+        A combined key would allow either dimension to be rotated for free.
+        """
+        if not await self._allow(
+            self._password_reset_ip_key(ip), PASSWORD_RESET_POLICY
+        ):
+            raise TooManyRequestsError(
+                "Too many password reset requests! Try again later."
+            )
         if not await self._allow(
             self._password_reset_key(email), PASSWORD_RESET_POLICY
         ):
             raise TooManyRequestsError(
                 "Too many password reset requests! Try again later."
+            )
+
+    async def guard_password_reset_confirm(self, ip: str) -> None:
+        """Password reset confirmation limiter, keyed by client IP."""
+        if not await self._allow(
+            self._password_reset_confirm_key(ip), PASSWORD_RESET_CONFIRM_POLICY
+        ):
+            raise TooManyRequestsError(
+                "Too many password reset attempts! Try again later."
             )
 
     async def guard_session_refresh(self, ip: str) -> None:
