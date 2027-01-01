@@ -36,6 +36,33 @@ from app.modules.software_management.domain.ports import download_signer as doma
 from app.modules.software_management.domain.ports import storage as domain_storage
 
 
+def _protocol_member_names(port: type) -> set[str]:
+    """Return the members a protocol declares.
+
+    Python 3.12+ caches them on ``__protocol_attrs__``. Python 3.11 does not
+    expose that attribute, so fall back to collecting the names declared in
+    the protocol's class namespaces and annotations, skipping the typing
+    machinery itself (the same set ``typing._get_protocol_attrs`` computes).
+    """
+    cached = getattr(port, "__protocol_attrs__", None)
+    if cached is not None:
+        return set(cached)
+    members: set[str] = set()
+    for base in port.__mro__[:-1]:
+        if base.__name__ in ("Protocol", "Generic"):
+            continue
+        annotations = getattr(base, "__annotations__", {})
+        for name in (*base.__dict__, *annotations):
+            if (
+                name.startswith("__")
+                or name.startswith("_abc_")
+                or name in {"_is_protocol", "_is_runtime_protocol"}
+            ):
+                continue
+            members.add(name)
+    return members
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -97,7 +124,7 @@ def test_adapters_satisfy_their_ports_completely(adapter: type, port: type) -> N
     """
     missing = [
         member
-        for member in port.__protocol_attrs__
+        for member in _protocol_member_names(port)
         if not hasattr(adapter, member)
     ]
     assert not missing, f"{adapter.__name__} does not implement {missing}"
@@ -132,7 +159,7 @@ def test_ports_expose_only_their_documented_members() -> None:
     restricting anything, and the R2 boundary it supports stops meaning
     anything.
     """
-    assert set(domain_storage.QuarantineStore.__protocol_attrs__) == {
+    assert _protocol_member_names(domain_storage.QuarantineStore) == {
         "save",
         "save_stream",
         "stat",
@@ -140,14 +167,14 @@ def test_ports_expose_only_their_documented_members() -> None:
         "delete",
         "open_stream",
     }
-    assert set(domain_storage.PublishedStore.__protocol_attrs__) == {
+    assert _protocol_member_names(domain_storage.PublishedStore) == {
         "exists",
         "delete",
         "open",
         "presign_download",
     }
-    assert set(domain_storage.ArtifactPromoter.__protocol_attrs__) == {"promote"}
-    assert set(domain_signer.DownloadSigner.__protocol_attrs__) == {
+    assert _protocol_member_names(domain_storage.ArtifactPromoter) == {"promote"}
+    assert _protocol_member_names(domain_signer.DownloadSigner) == {
         "create_url",
         "verify_token",
     }
