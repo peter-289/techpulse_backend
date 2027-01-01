@@ -22,6 +22,7 @@ COMPOSE_PATH = ROOT / "docker-compose.yml"
 ENV_EXAMPLE_PATH = ROOT / ".env.example"
 DOCKERFILE_PATH = ROOT / "Dockerfile"
 ENTRYPOINT_PATH = ROOT / "docker-entrypoint.sh"
+FRONTEND_ROOT = ROOT.parent / "techpulse_frontend"
 
 
 @pytest.fixture(scope="module")
@@ -320,7 +321,6 @@ class TestServiceReadiness:
             "redis",
             "rustfs",
             "api",
-            "frontend",
             "email-worker",
             "scanning-transfer-worker",
             "scanning-control-worker",
@@ -330,13 +330,28 @@ class TestServiceReadiness:
                 # Provided by the image Dockerfile.
                 assert "HEALTHCHECK" in DOCKERFILE_PATH.read_text()
                 continue
-            if name == "frontend":
-                # Provided by the frontend image Dockerfile.
-                frontend_dockerfile = ROOT.parent / "techpulse_frontend" / "Dockerfile"
-                assert "HEALTHCHECK" in frontend_dockerfile.read_text()
-                continue
             assert healthcheck.get("disable") is not True, name
             assert healthcheck.get("test"), name
+
+    def test_frontend_image_provides_a_healthcheck(self) -> None:
+        """The frontend service healthcheck comes from its image Dockerfile.
+
+        The frontend lives in a sibling repository that the backend CI checkout
+        does not contain, so only this assertion is skipped when that directory
+        is absent. If the directory is present but its Dockerfile is missing,
+        that is a real wiring gap and must fail.
+        """
+        if not FRONTEND_ROOT.is_dir():
+            pytest.skip(
+                "sibling techpulse_frontend directory is absent; "
+                "cannot verify its Dockerfile defines HEALTHCHECK"
+            )
+        frontend_dockerfile = FRONTEND_ROOT / "Dockerfile"
+        assert frontend_dockerfile.is_file(), (
+            f"{frontend_dockerfile} is missing; the frontend image "
+            "healthcheck cannot be verified"
+        )
+        assert "HEALTHCHECK" in frontend_dockerfile.read_text()
 
     def test_production_services_never_inherit_worker_pool_all(self, services: dict) -> None:
         for name, svc in services.items():

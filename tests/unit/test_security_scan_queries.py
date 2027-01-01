@@ -368,12 +368,15 @@ async def test_scan_job_id_is_the_latest_job_or_null(session, service) -> None:
     owner = uuid4()
     sw, ver = _software(session, owner_id=owner, name="Jobbed tool")
     with_job = _artifact(session, software_id=sw, version_id=ver, status="scanning")
+    # The earlier job is terminal: uq_scan_jobs_one_active_artifact allows only
+    # one active (queued/transferring/scanning) job per artifact, so the latest
+    # job below is the sole active one for this artifact.
     _job(
         session,
         artifact_id=with_job,
         software_id=sw,
         version_id=ver,
-        state="queued",
+        state="completed",
         created_at=_T0 - timedelta(days=2),
     )
     latest = _job(

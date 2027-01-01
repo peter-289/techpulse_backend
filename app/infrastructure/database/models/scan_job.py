@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text
+from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database.db_setup import Base
@@ -15,6 +15,19 @@ class ScanJobModel(Base):
         Index("ix_scan_jobs_claimable", "state", "next_attempt_at", "lease_expires_at"),
         Index("ix_scan_jobs_vendor_state", "vendor", "state"),
         Index("ix_scan_jobs_artifact_id", "artifact_id"),
+        # One active (queued/transferring/scanning) job per artifact. Created by
+        # migration c8d4e6f8a1b2; declared here so autogenerate/check see it and
+        # never emit a drop/recreate for an index that already exists. The
+        # partial predicate is declared per dialect so SQLite (used by tests)
+        # also builds a *partial* unique index; without sqlite_where the
+        # predicate would be dropped and every second job rejected.
+        Index(
+            "uq_scan_jobs_one_active_artifact",
+            "artifact_id",
+            unique=True,
+            postgresql_where=text("state IN ('queued', 'transferring', 'scanning')"),
+            sqlite_where=text("state IN ('queued', 'transferring', 'scanning')"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
