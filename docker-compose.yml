@@ -318,7 +318,7 @@ services:
     volumes:
       - rustfs_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/"]
+      test: ["CMD", "curl", "-f", "http://[::1]:9000/health"]
       interval: 10s
       timeout: 5s
       retries: 10
