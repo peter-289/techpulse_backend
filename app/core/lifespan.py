@@ -7,11 +7,9 @@ from fastapi import FastAPI
 
 from app.core.app_cycle_manger import LifecycleManager
 from app.core.config import settings
-from app.infrastructure.database.db_setup import SessionLocal
 from app.infrastructure.email.queue_service import EmailQueueService
 from app.infrastructure.queue.arq_config import REDIS_SETTINGS
 from app.infrastructure.redis.client import redis_manager
-from app.infrastructure.scripts.superuser_seeder import seed_superuser
 from app.modules.shared.container import storage_backend
 from app.modules.shared.enums import AppState
 
@@ -61,13 +59,9 @@ async def app_lifespan(app: FastAPI):
         lifecycle.set_state(AppState.BOOTING)
         settings.validate_security()
         lifecycle.set_state(AppState.CONFIG_VALIDATED)
-
-        lifecycle.set_state(AppState.SEEDING_STARTED)
-        logger.info("[lifespan] Seeding superuser...")
-        async with SessionLocal() as db:
-            await seed_superuser(db)
-        logger.info("[lifespan] Seeding completed successfully")
-        lifecycle.set_state(AppState.SEEDING_COMPLETE)
+        # Administrator accounts are created explicitly with the one-off
+        # `python -m app.infrastructure.scripts.superuser_seeder` command, not
+        # as a per-replica start-up mutation.
         lifecycle.mark_db_ready()
 
         # Redis is optional; the client falls back to in-memory behavior.

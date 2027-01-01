@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 
 from app.core.config import settings
+from app.core.log_redaction import redact_log_text
 from app.modules.shared.dependencies import get_redis
 from app.modules.security.dependencies import (
     _get_abuse_protection,
@@ -52,7 +53,9 @@ class AuditMiddleware(BaseHTTPMiddleware):
             client_ip = _get_abuse_protection(get_redis()).get_client_ip(request) or "-"
             path_with_query = request.url.path
             if request.url.query:
-                path_with_query = f"{path_with_query}?{request.url.query}"
+                path_with_query = redact_log_text(
+                    f"{path_with_query}?{request.url.query}"
+                )
 
             # Keep request details available for deep debugging without duplicating access logs.
             logger.debug(

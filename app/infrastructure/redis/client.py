@@ -38,7 +38,12 @@ class RedisManager:
     async def disconnect(self) -> None:
         """Close Redis connections."""
         if self._client is not None:
-            await self._client.aclose()
+            # redis-py 5.x uses close(), 4.x used aclose()
+            if hasattr(self._client, 'aclose'):
+                await self._client.aclose()
+            else:
+                await self._client.close()
+            self._client = None
             logger.info("[*]Redis connection closed.")
 
     @property

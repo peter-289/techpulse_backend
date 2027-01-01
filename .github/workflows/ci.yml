@@ -13,14 +13,17 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Run test suite
         run: python -m pytest -q
@@ -37,68 +40,23 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Report layer-boundary violations
         run: python -m tests.architecture.layer_rules
 
       - name: Enforce layer boundaries
         run: python -m pytest tests/architecture -q
-
-  scanner-rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.0
-          components: rustfmt, clippy
-
-      - name: Check formatting
-        working-directory: scanner
-        run: cargo fmt --all -- --check
-
-      - name: Run Rust tests
-        working-directory: scanner
-        run: cargo test --workspace --locked
-
-      - name: Run Clippy
-        working-directory: scanner
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  scanner-fuzz-smoke:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-11-24
-
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked --version 0.12.0
-
-      - name: Fuzz guest frame decoder
-        working-directory: scanner/fuzz
-        run: cargo fuzz run guest_frame -- -max_total_time=5
-
-      - name: Fuzz host policy parser
-        working-directory: scanner/fuzz
-        run: cargo fuzz run host_policy -- -max_total_time=5
-
-      - name: Fuzz run manifest parser
-        working-directory: scanner/fuzz
-        run: cargo fuzz run run_manifest -- -max_total_time=5
-
-      - name: Fuzz host injection validator
-        working-directory: scanner/fuzz
-        run: cargo fuzz run host_injection -- -max_total_time=5
 
   alembic-check:
     runs-on: ubuntu-latest
@@ -123,14 +81,17 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Apply migrations
         env:

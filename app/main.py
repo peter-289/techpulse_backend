@@ -6,11 +6,8 @@ from app.core.logging_setup import configure_logging
 configure_logging()
 logger = logging.getLogger(__name__)
 
-from pathlib import Path
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.lifespan import app_lifespan
@@ -141,7 +138,5 @@ app.include_router(analytics_router)
 app.include_router(software_management_router)
 app.include_router(category_router)
 
-# Serve frontend build in production if present
-frontend_build = Path(__file__).resolve().parents[2] / "frontend" / "build"
-if frontend_build.exists():
-    app.mount("/", StaticFiles(directory=frontend_build, html=True), name="frontend")
+# The frontend is served by its own nginx container; the API does not mount a
+# static build directory.

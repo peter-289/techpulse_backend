@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import threading
 import time
@@ -42,6 +43,10 @@ PASSWORD_RESET_POLICY = _policy_from_settings(
     settings.AUTH_PASSWORD_RESET_REQUEST_RATE_LIMIT,
     settings.AUTH_PASSWORD_RESET_REQUEST_WINDOW_SECONDS,
 )
+PASSWORD_RESET_CONFIRM_POLICY = _policy_from_settings(
+    settings.AUTH_PASSWORD_RESET_CONFIRM_RATE_LIMIT,
+    settings.AUTH_PASSWORD_RESET_CONFIRM_WINDOW_SECONDS,
+)
 OTP_POLICY = RateLimitPolicy(capacity=1, refill_rate=1 / 3600)
 SESSION_POLICY = _policy_from_settings(
     settings.AUTH_REFRESH_RATE_LIMIT, settings.AUTH_REFRESH_WINDOW_SECONDS
@@ -51,6 +56,43 @@ DOWNLOAD_POLICY = RateLimitPolicy(capacity=1, refill_rate=1 / 30)
 # Upper bound for the in-process fallback buckets, so a long-running process
 # cannot accumulate one entry per distinct IP indefinitely.
 _MEMORY_BUCKET_LIMIT = 10_000
+
+# One atomic check-and-decrement on the Redis server. Using Redis TIME instead
+# of a process clock keeps replicas in agreement, and running the read and write
+# inside one script means concurrent requests cannot all observe the same token
+# count before any of them decrements it.
+_REDIS_RATE_LIMIT_SCRIPT = """
+local key = KEYS[1]
+local capacity = tonumber(ARGV[1])
+local refill_rate = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+
+local redis_time = redis.call('TIME')
+local now = tonumber(redis_time[1]) + tonumber(redis_time[2]) / 1000000
+
+local data = redis.call('HMGET', key, 'tokens', 'last_refill')
+local tokens = tonumber(data[1])
+local last_refill = tonumber(data[2])
+if tokens == nil or last_refill == nil then
+    tokens = capacity
+    last_refill = now
+end
+
+local elapsed = now - last_refill
+if elapsed > 0 then
+    tokens = math.min(capacity, tokens + elapsed * refill_rate)
+end
+
+if tokens < 1 then
+    redis.call('EXPIRE', key, ttl)
+    return 0
+end
+
+tokens = tokens - 1
+redis.call('HSET', key, 'tokens', tostring(tokens), 'last_refill', tostring(now))
+redis.call('EXPIRE', key, ttl)
+return 1
+"""
 
 
 class AbuseProtection:
@@ -88,7 +130,16 @@ class AbuseProtection:
         return f"abuse:registration:{self._hash(ip)}"
 
     def _password_reset_key(self, email: str) -> str:
-        return f"abuse:password_reset:{self._hash(email)}"
+        # Normalise before hashing so casing or surrounding whitespace cannot
+        # mint a fresh bucket for the same inbox.
+        normalized = (email or "").strip().lower()
+        return f"abuse:password_reset:email:{self._hash(normalized)}"
+
+    def _password_reset_ip_key(self, ip: str) -> str:
+        return f"abuse:password_reset:ip:{self._hash(ip)}"
+
+    def _password_reset_confirm_key(self, ip: str) -> str:
+        return f"abuse:password_reset_confirm:{self._hash(ip)}"
 
     # TODO: Implement OTP
     def _otp_key(self, email: str) -> str:
@@ -106,9 +157,23 @@ class AbuseProtection:
             try:
                 return await self._allow_redis(key=key, policy=policy)
             except Exception as exc:
-                # Redis being unreachable is an expected condition: fall back
-                # to the in-process limiter rather than failing open.
+                if settings.is_production:
+                    # A per-process fallback multiplies the effective limit by
+                    # the replica count and forgets state on restart. In
+                    # production an unavailable limiter must deny, not guess.
+                    logger.error(
+                        "Redis rate limiting failed in production, denying request: %s",
+                        exc,
+                    )
+                    return False
+                # Development/test Redis being unreachable is an expected
+                # condition: keep a local limiter rather than failing open.
                 logger.warning("Redis rate limiting failed: %s", exc)
+        elif settings.is_production:
+            logger.error(
+                "Redis is not configured in production; denying rate-limited request"
+            )
+            return False
 
         # A failure here is a bug in the limiter itself, not an outage, so it
         # must not be swallowed into a silent deny-all.
@@ -144,28 +209,17 @@ class AbuseProtection:
             return True
 
     async def _allow_redis(self, key: str, policy: RateLimitPolicy) -> bool:
-        """Redis rate limiting implementation."""
-        now = time.monotonic()
-        data = await self._redis.hgetall(key)
-        if not data:
-            tokens = float(policy.capacity)
-            last_refill = now
-        else:
-            tokens = float(data["tokens"])
-            last_refill = float(data["last_refill"])
-
-        elapsed = now - last_refill
-        tokens = min(float(policy.capacity), tokens + elapsed * policy.refill_rate)
-
+        """Atomic Redis rate limiting implementation."""
         ttl = max(1, int(policy.capacity / policy.refill_rate))
-        if tokens < 1:
-            await self._redis.expire(key, ttl)
-            return False
-
-        tokens -= 1
-        await self._redis.hset(key, mapping={"tokens": tokens, "last_refill": now})
-        await self._redis.expire(key, ttl)
-        return True
+        result = await self._redis.eval(
+            _REDIS_RATE_LIMIT_SCRIPT,
+            1,
+            key,
+            policy.capacity,
+            policy.refill_rate,
+            ttl,
+        )
+        return bool(result)
 
     async def guard_login(self, ip: str, username: str) -> None:
         """Login rate limiter"""
@@ -181,13 +235,33 @@ class AbuseProtection:
                 "Too many registration attempts! Please try again later."
             )
 
-    async def guard_password_reset(self, email: str) -> None:
-        """Password reset rate limiter"""
+    async def guard_password_reset(self, ip: str, email: str) -> None:
+        """Password reset request limiter.
+
+        Two independent buckets are required: per-IP stops one client spraying
+        many addresses, while per-email stops many clients targeting one inbox.
+        A combined key would allow either dimension to be rotated for free.
+        """
+        if not await self._allow(
+            self._password_reset_ip_key(ip), PASSWORD_RESET_POLICY
+        ):
+            raise TooManyRequestsError(
+                "Too many password reset requests! Try again later."
+            )
         if not await self._allow(
             self._password_reset_key(email), PASSWORD_RESET_POLICY
         ):
             raise TooManyRequestsError(
                 "Too many password reset requests! Try again later."
+            )
+
+    async def guard_password_reset_confirm(self, ip: str) -> None:
+        """Password reset confirmation limiter, keyed by client IP."""
+        if not await self._allow(
+            self._password_reset_confirm_key(ip), PASSWORD_RESET_CONFIRM_POLICY
+        ):
+            raise TooManyRequestsError(
+                "Too many password reset attempts! Try again later."
             )
 
     async def guard_session_refresh(self, ip: str) -> None:
@@ -258,7 +332,8 @@ class AbuseProtection:
         With the default (untrusted) setting the socket peer is used, which is
         the only address the client cannot choose itself.
         """
-        if settings.TRUST_PROXY_HEADERS:
+        peer = request.client.host if request.client else ""
+        if settings.TRUST_PROXY_HEADERS and self._is_trusted_proxy(peer):
             x_forwarded_for: str | None = request.headers.get("x-forwarded-for")
             if x_forwarded_for:
                 ip = x_forwarded_for.split(",")[0].strip()
@@ -269,4 +344,35 @@ class AbuseProtection:
             if x_real_ip:
                 return x_real_ip.strip()
 
-        return request.client.host if request.client else ""
+        return peer
+
+    @staticmethod
+    def _is_trusted_proxy(peer: str) -> bool:
+        """Whether the connecting peer is one of the configured proxies.
+
+        ``FORWARDED_ALLOW_IPS`` has the same shape uvicorn accepts: a
+        comma-separated list of addresses/CIDRs. ``*`` is deliberately never
+        honoured, matching docker-entrypoint.sh's refusal to start with it.
+        """
+        if not peer:
+            return False
+        allowed = (settings.FORWARDED_ALLOW_IPS or "").strip()
+        if not allowed:
+            return False
+        try:
+            peer_ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        if isinstance(peer_ip, ipaddress.IPv6Address) and peer_ip.ipv4_mapped:
+            peer_ip = peer_ip.ipv4_mapped
+        for entry in allowed.split(","):
+            network = entry.strip()
+            if not network or network == "*":
+                continue
+            try:
+                parsed = ipaddress.ip_network(network, strict=False)
+            except ValueError:
+                continue
+            if peer_ip in parsed:
+                return True
+        return False

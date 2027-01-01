@@ -240,11 +240,15 @@ def verify_page():
 # Password reset routes
 @router.post("/password-reset/requests", status_code=200)
 async def request_password_reset(
+    request: Request,
     email: str = Form(...),
     service: AuthService = Depends(get_auth_service),
-    # abuse: AbuseProtection = Depends(get_abuse_protection),
+    abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
-    detail = await service.request_password_reset(email=email)
+    ip_address = abuse.get_client_ip(request)
+    detail = await service.request_password_reset(
+        email=email, ip_address=ip_address
+    )
     return {"detail": detail}
 
 
@@ -256,6 +260,8 @@ async def confirm_password_reset(
     service: AuthService = Depends(get_auth_service),
     abuse: AbuseProtection = Depends(get_abuse_protection),
 ):
+    ip_address = abuse.get_client_ip(request)
+    await abuse.guard_password_reset_confirm(ip=ip_address)
 
     user = await service.reset_password(
         token=payload.token,

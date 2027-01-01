@@ -15,8 +15,12 @@
 # `service_completed_successfully`, so a failed migration stops the deploy
 # before any web process starts, and leaves the previous revision in place.
 #
-#   docker compose up -d --build            # everything needed in production
-#   docker compose --profile dev up -d      # additionally: mailhog + pgadmin
+# Production publishes ONLY the frontend nginx port. Database, Redis, object
+# storage and API ports are exposed only by the local-development override:
+#
+#   docker compose up -d --build                                      # production shape
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#   docker compose --profile dev up -d                                 # + mailhog
 
 name: techpulse
 
@@ -45,8 +49,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
-    ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -79,6 +81,9 @@ services:
       # run without this acknowledgement. Defaults to off: a deploy must opt in
       # rather than lose data by omission. Set to 1 once a backup exists.
       TECHPULSE_ALLOW_DESTRUCTIVE_MIGRATIONS: ${TECHPULSE_ALLOW_DESTRUCTIVE_MIGRATIONS:-0}
+      # Production validation rejects WORKER_POOL=all, including in processes
+      # that never run a scan worker, because they all load the same settings.
+      WORKER_POOL: transfer
     depends_on:
       db:
         condition: service_healthy
@@ -104,12 +109,17 @@ services:
       # startup if they are missing. Production buckets come from IaC and run
       # with the flag off; ensure_buckets refuses when it is off.
       S3_AUTO_CREATE_BUCKETS: "true"
+      # nginx is the sole public entry point and overwrites the forwarding
+      # headers before proxying. Trust them only from its fixed compose address.
+      TRUST_PROXY_HEADERS: "true"
+      FORWARDED_ALLOW_IPS: "172.30.0.10"
+      # This process serves HTTP; it does not run a scan worker pool, but the
+      # shared config still rejects the development default "all" in production.
+      WORKER_POOL: transfer
       # Named volumes are seeded from the image, which creates this directory
       # owned by appuser. Without that the volume is root-owned and the
       # process cannot create its log file at import time.
       LOG_DIR: /app/logs
-    ports:
-      - "${BACKEND_HOST_PORT:-8000}:8000"
     volumes:
       # Log files only. Artifacts live in rustfs_data, not in the API
       # container's layer.
@@ -120,10 +130,28 @@ services:
       redis:
         condition: service_healthy
       rustfs:
-        condition: service_started
+        condition: service_healthy
     # Let the background loops in the lifespan drain on shutdown rather than
     # being cut off at the default 10s.
     stop_grace_period: 30s
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ../techpulse_frontend
+      dockerfile: Dockerfile
+    image: techpulse-frontend:latest
+    container_name: techpulse-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_HOST_PORT:-8080}:8080"
+    networks:
+      default:
+        # Fixed so the API can allow forwarded headers only from this proxy.
+        ipv4_address: 172.30.0.10
+    depends_on:
+      api:
+        condition: service_healthy
     logging: *default-logging
 
   redis:
@@ -136,8 +164,6 @@ services:
       - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-    ports:
-      - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -163,15 +189,28 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      WORKER_POOL: transfer
 
     entrypoint: ["arq", "app.workers.email_worker.WorkerSettings"]
 
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
 
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
     stop_grace_period: 30s
     logging: *default-logging
@@ -192,10 +231,24 @@ services:
       WORKER_POOL: transfer
     entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.TransferWorkerSettings"]
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     stop_grace_period: 60s
     logging: *default-logging
 
@@ -211,10 +264,24 @@ services:
       WORKER_POOL: control
     entrypoint: ["arq", "app.modules.scanning.infrastructure.workers.ControlWorkerSettings"]
     depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     healthcheck:
-      disable: true
+      test:
+        - CMD
+        - python
+        - -c
+        - "import pathlib, sys; sys.exit(0 if b'arq' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     stop_grace_period: 45s
     logging: *default-logging
 
@@ -229,9 +296,6 @@ services:
     container_name: techpulse-mailhog
     restart: unless-stopped
     profiles: ["dev"]
-    ports:
-      - "${MAILHOG_SMTP_HOST_PORT:-1025}:1025"
-      - "${MAILHOG_UI_HOST_PORT:-8025}:8025"
     logging: *default-logging
 
    # Local development only, behind the `dev` profile. The password is read
@@ -251,18 +315,22 @@ services:
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-techpulse}
       RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-techpulse-dev-secret}
-    ports:
-      - "${S3_HOST_PORT:-9000}:9000"
-      - "${S3_CONSOLE_HOST_PORT:-9001}:9001"
     volumes:
       - rustfs_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/"]
+      test: ["CMD", "curl", "-f", "http://[::1]:9000/health"]
       interval: 10s
       timeout: 5s
       retries: 10
     logging: *default-logging
 
+
+networks:
+  default:
+    name: techpulse_network
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
 
 volumes:
   postgres_data:

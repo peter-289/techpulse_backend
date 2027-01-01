@@ -1,0 +1,28 @@
+# Local-development override. Never use this file for production: it publishes
+# the database, Redis, object store and API directly to the host in addition to
+# the frontend nginx port.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+
+services:
+  db:
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+
+  api:
+    ports:
+      - "${BACKEND_HOST_PORT:-8000}:8000"
+
+  redis:
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+
+  rustfs:
+    ports:
+      - "${S3_HOST_PORT:-9000}:9000"
+      - "${S3_CONSOLE_HOST_PORT:-9001}:9001"
+
+  mailhog:
+    ports:
+      - "${MAILHOG_SMTP_HOST_PORT:-1025}:1025"
+      - "${MAILHOG_UI_HOST_PORT:-8025}:8025"

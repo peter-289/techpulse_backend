@@ -113,7 +113,7 @@ consumes each variable. Important settings include:
 - `ACCESS_COOKIE_NAME` and `REFRESH_COOKIE_NAME`
 - `SMTP_*` values if email delivery is enabled
 - `REDIS_HOST`, `REDIS_PASSWORD`, and `REDIS_DB`
-- `SUPERUSER_*` values for admin seeding
+- `SUPERUSER_*` defaults for the one-off administrator bootstrap command
 - `S3_*` values for artifact storage — required: object storage is the only
   backend (see [ADR 0041](./docs/adr/0041-generation-two-split-storage-ports-are-the-only-generation.md));
   `S3_AUTO_CREATE_BUCKETS=true` for development
@@ -190,6 +190,19 @@ web process starts. Apply them deliberately:
 docker compose run --rm migrate
 ```
 
+Administrator accounts are also not created at start-up. After the stack is up,
+bootstrap one explicitly (values default to `SUPERUSER_*` in `.env`, or pass
+`--username`, `--email`, `--full-name`):
+
+```bash
+printf '%s' 'a-long-random-admin-password' | docker compose run --rm -T api \
+  python -m app.infrastructure.scripts.superuser_seeder --password-stdin
+```
+
+`--update-password` resets the password of an existing administrator; without
+it an existing account is only promoted/verified if needed and its password is
+left untouched.
+
 One migration is irreversible and will refuse to run without acknowledgement —
 see [TECHPULSE_ALLOW_DESTRUCTIVE_MIGRATIONS](./docs/DEPLOYMENT.md).
 
@@ -232,8 +245,6 @@ Alembic operations such as `status`, `upgrade`, `downgrade`, `revision`, and
 - The service exposes `/` and `/health` at the root, and includes routers for
   authentication, users, support chat, projects, resources, analytics, software
   management, billing, and admin/security workflows.
-- Static frontend assets are mounted in production if a build directory is
-  present.
+- The frontend is served by the nginx service in `docker-compose.yml`; the API
+  does not mount a static build directory.
 
-# Notes
-- This project was mainly for learning purposes only, not anything serious😀🫡

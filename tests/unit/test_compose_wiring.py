@@ -264,3 +264,106 @@ class TestSharedImage:
         """The `<<: *backend-image` merge must actually land."""
         for name in ("api", "migrate"):
             assert "build" in services[name], f"{name} lost the shared build anchor"
+
+
+class TestFrontendEntryPoint:
+    def test_frontend_is_built_from_the_sibling_repository(self, services: dict) -> None:
+        frontend = services.get("frontend")
+        assert frontend, "the nginx frontend service is missing"
+        build = frontend.get("build") or {}
+        assert build.get("context") == "../techpulse_frontend"
+        assert build.get("dockerfile") == "Dockerfile"
+
+    def test_frontend_is_published_on_its_own_port(self, services: dict) -> None:
+        ports = services["frontend"].get("ports") or []
+        assert len(ports) == 1
+        assert "8080" in str(ports[0])
+
+    def test_api_trusts_forwarded_headers_only_from_the_frontend_address(
+        self, compose: dict, services: dict
+    ) -> None:
+        frontend = services["frontend"]
+        address = frontend["networks"]["default"]["ipv4_address"]
+        assert address == "172.30.0.10"
+        subnet = compose["networks"]["default"]["ipam"]["config"][0]["subnet"]
+        assert address.rsplit(".", 1)[0] in subnet
+
+        environment = services["api"]["environment"]
+        assert environment["TRUST_PROXY_HEADERS"] == "true"
+        assert environment["FORWARDED_ALLOW_IPS"] == address
+
+    def test_frontend_waits_for_a_healthy_api(self, services: dict) -> None:
+        deps = services["frontend"].get("depends_on") or {}
+        assert deps.get("api") == {"condition": "service_healthy"}
+
+
+class TestServiceReadiness:
+    def test_workers_wait_for_schema_and_dependencies(self, services: dict) -> None:
+        for name in ("email-worker", "scanning-transfer-worker", "scanning-control-worker"):
+            deps = services[name].get("depends_on") or {}
+            assert deps.get("db", {}).get("condition") == "service_healthy", name
+            assert deps.get("migrate", {}).get("condition") == "service_completed_successfully", name
+            assert deps.get("redis", {}).get("condition") == "service_healthy", name
+
+    def test_scanning_workers_wait_for_object_storage(self, services: dict) -> None:
+        for name in ("scanning-transfer-worker", "scanning-control-worker"):
+            deps = services[name].get("depends_on") or {}
+            assert deps.get("rustfs", {}).get("condition") == "service_healthy", name
+
+    def test_api_waits_for_object_storage_to_be_healthy(self, services: dict) -> None:
+        deps = services["api"].get("depends_on") or {}
+        assert deps.get("rustfs", {}).get("condition") == "service_healthy"
+
+    def test_long_running_services_have_healthchecks(self, services: dict) -> None:
+        for name in (
+            "db",
+            "redis",
+            "rustfs",
+            "api",
+            "frontend",
+            "email-worker",
+            "scanning-transfer-worker",
+            "scanning-control-worker",
+        ):
+            healthcheck = services[name].get("healthcheck") or {}
+            if name == "api":
+                # Provided by the image Dockerfile.
+                assert "HEALTHCHECK" in DOCKERFILE_PATH.read_text()
+                continue
+            if name == "frontend":
+                # Provided by the frontend image Dockerfile.
+                frontend_dockerfile = ROOT.parent / "techpulse_frontend" / "Dockerfile"
+                assert "HEALTHCHECK" in frontend_dockerfile.read_text()
+                continue
+            assert healthcheck.get("disable") is not True, name
+            assert healthcheck.get("test"), name
+
+    def test_production_services_never_inherit_worker_pool_all(self, services: dict) -> None:
+        for name, svc in services.items():
+            if name in {"frontend", "db", "redis", "rustfs", "mailhog"}:
+                continue
+            if not (svc.get("build") or svc.get("image", "").startswith("techpulse-backend")):
+                continue
+            environment = svc.get("environment") or {}
+            assert environment.get("WORKER_POOL") in {"transfer", "control"}, name
+
+
+class TestPortExposure:
+    def test_only_the_frontend_is_published_in_production(self, services: dict) -> None:
+        published = {
+            name: svc["ports"]
+            for name, svc in services.items()
+            if svc.get("ports")
+        }
+        assert set(published) == {"frontend"}, (
+            "production must expose only the nginx entry point, but these "
+            f"services publish host ports: {sorted(published)}"
+        )
+
+    def test_dev_override_publishes_the_local_ports(self) -> None:
+        dev_path = ROOT / "docker-compose.dev.yml"
+        assert dev_path.exists(), "the local-development override is missing"
+        dev_compose = yaml.safe_load(dev_path.read_text())
+        dev_services = dev_compose.get("services", {})
+        assert set(dev_services) == {"db", "api", "redis", "rustfs", "mailhog"}
+        assert all(svc.get("ports") for svc in dev_services.values())

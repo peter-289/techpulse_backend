@@ -30,6 +30,39 @@ _PLACEHOLDER_PASSWORDS = {
 
 _MIN_SUPERUSER_PASSWORD_LENGTH = 12
 
+
+def validate_superuser_password(password: str) -> None:
+    """Reject placeholder or trivially short administrator passwords."""
+    value = (password or "").strip()
+    if not value:
+        raise RuntimeError("SUPERUSER_PASSWORD must be set.")
+    if value.lower() in _PLACEHOLDER_PASSWORDS:
+        raise RuntimeError(
+            "SUPERUSER_PASSWORD is a placeholder value. It would seed an "
+            "administrator account reachable with a password published in "
+            "the template. Set a real one."
+        )
+    if len(value) < _MIN_SUPERUSER_PASSWORD_LENGTH:
+        raise RuntimeError(
+            f"SUPERUSER_PASSWORD must be at least "
+            f"{_MIN_SUPERUSER_PASSWORD_LENGTH} characters."
+        )
+
+#: Values shipped in templates or commonly pasted into deployments. They pass
+#: the length check, so the production validator has to refuse them by value.
+_PLACEHOLDER_SECRETS = {
+    "replace_with_at_least_32_random_characters",
+    "replace_me",
+    "replaceme",
+    "change_me",
+    "changeme",
+    "changeit",
+    "placeholder",
+    "todo",
+    "secret",
+    "password",
+}
+
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
 
@@ -120,8 +153,12 @@ class AppSettings(BaseSettings):
     # (including the login brute-force limiter).
     # This is the single switch: docker-entrypoint.sh derives uvicorn's
     # --proxy-headers flag from it, so the server and application layers cannot
-    # disagree. See docs/adr/0015-proxy-header-trust-is-decided-in-one-place.md.
+    # disagree. The application also checks the connecting peer against
+    # FORWARDED_ALLOW_IPS before reading forwarded headers, so a direct client
+    # cannot spoof an address even when trust is enabled for the proxy.
+    # See docs/adr/0015-proxy-header-trust-is-decided-in-one-place.md.
     TRUST_PROXY_HEADERS: bool = False
+    FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
     # Deployment
     ENVIRONMENT: str = "development"
@@ -135,13 +172,16 @@ class AppSettings(BaseSettings):
     def api_docs_enabled(self) -> bool:
         """Whether /docs, /redoc and /openapi.json are served.
 
-        Off in production so the full route surface is not published. An
-        explicit SERVE_API_DOCS overrides the environment either way, which is
-        what lets the surface test pin those routes without depending on it.
+        Always off in production so the full route surface is not published;
+        no environment variable can turn it back on there. Outside production
+        an explicit SERVE_API_DOCS overrides the default, which keeps local
+        development and tests able to toggle the docs surface.
         """
+        if self.is_production:
+            return False
         if self.SERVE_API_DOCS is not None:
             return self.SERVE_API_DOCS
-        return not self.is_production
+        return True
 
     @property
     def REDIS_URL(self) -> str:
@@ -171,7 +211,7 @@ class AppSettings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_USE_TLS: bool = False
     SMTP_USE_SSL: bool = False
-    SMTP_VALIDATE_CERTS: bool = False
+    SMTP_VALIDATE_CERTS: bool = True
 
     # URLs
     BASE_URL: str = "http://127.0.0.1:8000"
@@ -286,13 +326,15 @@ class AppSettings(BaseSettings):
     AI_TIMEOUT_SECONDS: float = 8.0
     TRANSCRIPTION_BASE_URL: str = ""
 
-    # Startup superuser seeding
+    # Administrator bootstrap defaults for the one-off command
+    # `python -m app.infrastructure.scripts.superuser_seeder`. The application
+    # lifespan does not seed or update accounts on start-up.
     #
     # There is deliberately no STARTUP_RUN_MIGRATIONS here. Schema changes run
     # as their own one-shot step (the `migrate` service in docker-compose.yml),
     # not from the application lifecycle, so that a restart or a rolling deploy
     # can never run a migration as a side effect of starting a web worker.
-    SUPERUSER_SEED_ENABLED: bool = True
+    SUPERUSER_SEED_ENABLED: bool = False
     SUPERUSER_FULL_NAME: str = ""
     SUPERUSER_USERNAME: str = ""
     SUPERUSER_EMAIL: str = ""
@@ -302,7 +344,7 @@ class AppSettings(BaseSettings):
     # Session cookies
     ACCESS_COOKIE_NAME: str = "tp_access"
     REFRESH_COOKIE_NAME: str = "tp_refresh"
-    COOKIE_SECURE: bool = False
+    COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: str = "lax"
     COOKIE_DOMAIN: str | None = None
     ACCESS_COOKIE_PATH: str = "/"
@@ -375,6 +417,12 @@ class AppSettings(BaseSettings):
         # Mail management
         self.SMTP_HOST = _normalize_smtp_host(self.SMTP_HOST)
 
+        # Production cannot opt back into insecure defaults. Local development
+        # stays convenient via the http normalization below.
+        if self.is_production:
+            self.SERVE_API_DOCS = False
+            self.SMTP_VALIDATE_CERTS = True
+
         # Cookie management
         self.COOKIE_SAMESITE = (self.COOKIE_SAMESITE or "lax").lower()
         cookie_domain = (self.COOKIE_DOMAIN or "").strip()
@@ -385,17 +433,24 @@ class AppSettings(BaseSettings):
         is_local_http = (self.BACKEND_URL or "").lower().startswith("http://") or (
             self.FRONTEND_URL or ""
         ).lower().startswith("http://")
-        if is_local_http:
+        if self.is_production:
+            self.COOKIE_SECURE = True
+        elif is_local_http:
             self.COOKIE_SECURE = False
         if self.COOKIE_SAMESITE == "none" and not self.COOKIE_SECURE:
             self.COOKIE_SAMESITE = "lax"
 
-        # Password reset secret
-        self.PASSWORD_RESET_SECRET = (
-            (self.PASSWORD_RESET_SECRET or "").strip()
-            or self.EMAIL_VERIFY_SECRET
-            or self.SECRET_KEY
-        )
+        # Password reset secret. The local-development fallback is deliberate so
+        # a developer only has to set SECRET_KEY; production must name all three
+        # keys explicitly and keep them distinct.
+        if not self.is_production:
+            self.PASSWORD_RESET_SECRET = (
+                (self.PASSWORD_RESET_SECRET or "").strip()
+                or self.EMAIL_VERIFY_SECRET
+                or self.SECRET_KEY
+            )
+        else:
+            self.PASSWORD_RESET_SECRET = (self.PASSWORD_RESET_SECRET or "").strip()
 
         if self.PAYMENT_PROVIDER not in {"manual"}:
             raise RuntimeError(
@@ -471,8 +526,31 @@ class AppSettings(BaseSettings):
         _assert_min_secret("SECRET_KEY", self.SECRET_KEY or "")
         _assert_min_secret("EMAIL_VERIFY_SECRET", self.EMAIL_VERIFY_SECRET or "")
         _assert_min_secret("PASSWORD_RESET_SECRET", self.PASSWORD_RESET_SECRET or "")
+        if self.is_production:
+            self._validate_production_secrets()
+            self._validate_infra_secrets()
         self._validate_superuser_credentials()
         self._validate_production_cors()
+
+    def _validate_production_secrets(self) -> None:
+        """Refuse published template values and one key reused for all tokens."""
+        named_secrets = {
+            "SECRET_KEY": (self.SECRET_KEY or "").strip(),
+            "EMAIL_VERIFY_SECRET": (self.EMAIL_VERIFY_SECRET or "").strip(),
+            "PASSWORD_RESET_SECRET": (self.PASSWORD_RESET_SECRET or "").strip(),
+        }
+        for name, value in named_secrets.items():
+            if value.lower() in _PLACEHOLDER_SECRETS:
+                raise RuntimeError(
+                    f"{name} is a placeholder value from the template. Generate "
+                    f"a unique random secret for production."
+                )
+        if len(set(named_secrets.values())) != len(named_secrets):
+            raise RuntimeError(
+                "SECRET_KEY, EMAIL_VERIFY_SECRET, and PASSWORD_RESET_SECRET must "
+                "be distinct in production so one leaked key cannot sign every "
+                "token type."
+            )
 
     def _validate_production_cors(self) -> None:
         """A production deployment must name a real frontend origin.
@@ -498,6 +576,76 @@ class AppSettings(BaseSettings):
                     f"frontend origin."
                 )
 
+    def _validate_infra_secrets(self) -> None:
+        """Refuse template placeholder or default values for infra credentials.
+
+        In production, the database, Redis, and object storage credentials
+        must not be placeholder values from the template (e.g., 'postgres',
+        'change_this_redis_password', 'techpulse-dev-secret').
+        """
+        _INFRA_PLACEHOLDERS = {
+            "postgres",
+            "change_this_redis_password",
+            "techpulse-dev-secret",
+            "change_me",
+            "changeit",
+            "replace_me",
+            "replaceme",
+            "placeholder",
+            "todo",
+            "secret",
+            "password",
+        }
+
+        # Check DATABASE_URL for placeholder passwords
+        for url_name, url in [("DATABASE_URL_ASYNC", self.DATABASE_URL_ASYNC), ("DATABASE_URL_SYNC", self.DATABASE_URL_SYNC)]:
+            if not url:
+                continue
+            # Extract password from URL (format: postgresql://user:pass@host:port/db)
+            import re
+            match = re.search(r'://[^:]+:([^@]+)@', url)
+            if match:
+                password = match.group(1)
+                if password.lower() in _INFRA_PLACEHOLDERS:
+                    raise RuntimeError(
+                        f"{url_name} contains a placeholder password '{password}' from the template. "
+                        f"Generate a unique random password for production."
+                    )
+
+        # Check Redis password
+        redis_pass = (self.REDIS_PASSWORD or "").strip()
+        if redis_pass.lower() in _INFRA_PLACEHOLDERS:
+            raise RuntimeError(
+                "REDIS_PASSWORD is a placeholder value from the template. Generate "
+                "a unique random password for production."
+            )
+
+        # Check S3 credentials
+        s3_keys = {
+            "S3_ACCESS_KEY_ID": (self.S3_ACCESS_KEY_ID or "").strip(),
+            "S3_SECRET_ACCESS_KEY": (self.S3_SECRET_ACCESS_KEY or "").strip(),
+            "S3_WORKER_ACCESS_KEY_ID": (self.S3_WORKER_ACCESS_KEY_ID or "").strip(),
+            "S3_WORKER_SECRET_ACCESS_KEY": (self.S3_WORKER_SECRET_ACCESS_KEY or "").strip(),
+        }
+        for name, value in s3_keys.items():
+            if value.lower() in _INFRA_PLACEHOLDERS:
+                raise RuntimeError(
+                    f"{name} is a placeholder value from the template. Generate "
+                    f"a unique random secret for production."
+                )
+
+        # API and worker storage credentials must differ
+        if (
+            s3_keys["S3_ACCESS_KEY_ID"]
+            and s3_keys["S3_ACCESS_KEY_ID"] == s3_keys["S3_WORKER_ACCESS_KEY_ID"]
+        ) or (
+            s3_keys["S3_SECRET_ACCESS_KEY"]
+            and s3_keys["S3_SECRET_ACCESS_KEY"] == s3_keys["S3_WORKER_SECRET_ACCESS_KEY"]
+        ):
+            raise RuntimeError(
+                "API and worker storage credentials must differ."
+            )
+
     def _validate_superuser_credentials(self) -> None:
         """Refuse to seed an admin from a template or trivially weak password.
 
@@ -513,21 +661,10 @@ class AppSettings(BaseSettings):
 
         password = (self.SUPERUSER_PASSWORD or "").strip()
         if not password:
-            # seed_superuser skips and warns; not an error.
+            # The one-off bootstrap command reports this itself.
             return
 
-        if password.lower() in _PLACEHOLDER_PASSWORDS:
-            raise RuntimeError(
-                "SUPERUSER_PASSWORD is a placeholder value. It would seed an "
-                "administrator account reachable with a password published in "
-                "the template. Set a real one, or set SUPERUSER_SEED_ENABLED=false."
-            )
-        if len(password) < _MIN_SUPERUSER_PASSWORD_LENGTH:
-            raise RuntimeError(
-                f"SUPERUSER_PASSWORD must be at least "
-                f"{_MIN_SUPERUSER_PASSWORD_LENGTH} characters when "
-                f"SUPERUSER_SEED_ENABLED is true."
-            )
+        validate_superuser_password(password)
 
 
 settings = AppSettings()

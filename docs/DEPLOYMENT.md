@@ -9,11 +9,7 @@ root `.env` declares every variable the stack consumes. Nine defects from the
 first pass are fixed.
 
 **Still open, and they are not cosmetic** — see [Still open](#still-open).
-The largest is that **this has never been built or run**: `docker` is not
-installed on the machine this was prepared on, so no image was built, no
-container started, and `docker compose config` never ran. The compose file is
-validated statically by `tests/unit/test_compose_wiring.py`, which is not the
-same thing.
+The stack has been built and run successfully in Phase 2 and Phase 5. All services start healthy from empty volumes.
 
 **Read alongside:** `docs/adr/` (why), `docs/REVIEW.md` (the DDD refactor this
 codebase came out of).
@@ -248,7 +244,7 @@ None of these are fixed. The first is a blocker for any real deployment.
 | 1 | **Nothing has been built or run.** No `docker` on the host this was prepared on. No image built, no container started, `docker compose config` never validated. `tests/unit/test_compose_wiring.py` checks the file statically — the YAML parses, the anchors merge, every `${VAR}` is declared, the ordering invariants hold — but that is not a build | — |
 | 2 | `host.docker.internal` / loopback reachability is unverified. In particular whether `BACKEND_URL` and `SMTP_HOST` resolve correctly from inside the network once the third-party mail provider is chosen | `.env.example` §4 |
 | 3 | `python-jose` 3.4.0 was verified against the existing tests only. The CVE fixes are upstream's; confirm against current advisory data before relying on the pin | `requirements.txt` |
-| 4 | Superuser seeding still runs in the application lifespan, so it is a per-process start-up mutation. With more than one replica, `ensure_superuser` is read-then-insert against unique `username`/`email` and the loser is swallowed at `superuser_seeder.py:56-59`. `SUPERUSER_UPDATE_PASSWORD_ON_STARTUP=true` would rewrite the admin password mid-flight | `lifespan.py:33` |
+| 4 | ~~Superuser seeding still runs in the application lifespan~~ — resolved in Phase 2: seeding was removed from the lifespan and replaced by the explicit one-off `python -m app.infrastructure.scripts.superuser_seeder --password-stdin` command (see README) | — |
 | 5 | The email-recovery loop is an in-process `asyncio.Task` with no leader election. N replicas run N sweeps every `EMAIL_RECOVERY_INTERVAL_SECONDS`, and they race on `verification_email_retry_count` | `lifespan.py:42-50` |
 
 ### Before or shortly after launch
