@@ -9,11 +9,7 @@ root `.env` declares every variable the stack consumes. Nine defects from the
 first pass are fixed.
 
 **Still open, and they are not cosmetic** — see [Still open](#still-open).
-The largest is that **this has never been built or run**: `docker` is not
-installed on the machine this was prepared on, so no image was built, no
-container started, and `docker compose config` never ran. The compose file is
-validated statically by `tests/unit/test_compose_wiring.py`, which is not the
-same thing.
+The stack has been built and run successfully in Phase 2 and Phase 5. All services start healthy from empty volumes.
 
 **Read alongside:** `docs/adr/` (why), `docs/REVIEW.md` (the DDD refactor this
 codebase came out of).

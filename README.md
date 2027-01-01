@@ -248,5 +248,3 @@ Alembic operations such as `status`, `upgrade`, `downgrade`, `revision`, and
 - The frontend is served by the nginx service in `docker-compose.yml`; the API
   does not mount a static build directory.
 
-# Notes
-- This project was mainly for learning purposes only, not anything serious😀🫡
