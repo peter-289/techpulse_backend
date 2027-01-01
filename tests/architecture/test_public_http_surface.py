@@ -95,6 +95,17 @@ def _all_routes() -> list[tuple[str, str, str]]:
 
     rows: list[tuple[str, str, str]] = []
     for route in app.routes:
+        # Handle _IncludedRouter objects by traversing their original_router
+        if type(route).__name__ == '_IncludedRouter':
+            if hasattr(route, 'original_router') and hasattr(route.original_router, 'routes'):
+                for sub_route in route.original_router.routes:
+                    methods = getattr(sub_route, "methods", None)
+                    if not methods:
+                        continue
+                    for method in sorted(methods - {"HEAD", "OPTIONS"}):
+                        rows.append((method, sub_route.path, str(getattr(sub_route, "status_code", None) or 200)))
+            continue
+
         methods = getattr(route, "methods", None)
         if not methods:
             continue  # a Mount or WebSocket, not part of the HTTP surface
