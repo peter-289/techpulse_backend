@@ -39,6 +39,7 @@ EXPECTED_ROUTES: list[tuple[str, str, str]] = [
     ('GET', '/api/v1/resources', '200'),
     ('GET', '/api/v1/resources/{slug}', '200'),
     ('GET', '/api/v1/admin/overview', '200'),
+    ('GET', '/api/v1/analytics', '200'),
     ('GET', '/api/v1/software-management', '200'),
     ('GET', '/api/v1/software-management/artifacts', '200'),
     ('GET', '/api/v1/software-management/summary', '200'),

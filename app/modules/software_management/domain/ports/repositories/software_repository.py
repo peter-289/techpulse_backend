@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
@@ -15,6 +16,16 @@ from app.modules.software_management.domain.value_objects import (
 class ISoftwareRepository(Protocol):
     async def save(self, software: Software) -> None:
         """Persist or update software."""
+        ...
+
+    async def record_download_event(
+        self,
+        *,
+        software_id: UUID,
+        version_id: UUID | None,
+        occurred_at: datetime,
+    ) -> None:
+        """Stage one timestamped download event in the current transaction."""
         ...
 
     async def get(self, software_id: UUID) -> Software | None:

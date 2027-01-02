@@ -1,8 +1,18 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from enum import IntEnum
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from app.modules.analytics.application.services.analytics_service import AnalyticsService
+from app.modules.analytics.dependencies import get_analytics_service
+from app.modules.analytics.schema.analytics_schema import (
+    AnalyticsResponse,
+    AnalyticsSeriesPointResponse,
+    AnalyticsTopSoftwareResponse,
+    AnalyticsTotalsResponse,
+)
 from app.modules.security.abuse_protection import AbuseProtection
 from app.modules.security.application.services.audit_service import AuditService
 from app.modules.security.dependencies import (
@@ -14,6 +24,12 @@ from app.modules.security.dependencies import (
 from app.modules.shared.enums import CookieConsent
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
+
+
+class AnalyticsRange(IntEnum):
+    DAYS_7 = 7
+    DAYS_30 = 30
+    DAYS_90 = 90
 
 # The audit service comes from the security context's composition module rather
 # than being assembled here. Two reasons, and the first is the interesting one.
@@ -55,6 +71,47 @@ def _safe_metadata(raw: dict | None) -> dict:
         else:
             safe[key_str] = str(value)[:500]
     return safe
+
+
+@router.get("", response_model=AnalyticsResponse, status_code=200)
+async def get_analytics(
+    days: AnalyticsRange = Query(AnalyticsRange.DAYS_30),
+    service: AnalyticsService = Depends(get_analytics_service),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Download analytics for the last N UTC calendar days, including today.
+
+    Administrators see every non-deleted package; other users only see the
+    packages they own. A missing or malformed token is rejected by the auth
+    dependency before this body runs.
+    """
+    owner_id = None if current_user.is_admin else current_user.user_id
+    report = await service.build(days=int(days), owner_id=owner_id)
+    return AnalyticsResponse(
+        range_days=report.range_days,
+        generated_at=report.generated_at,
+        totals=AnalyticsTotalsResponse(
+            downloads=report.totals.downloads,
+            all_time_downloads=report.totals.all_time_downloads,
+            active_software=report.totals.active_software,
+            catalogue_size=report.totals.catalogue_size,
+        ),
+        series=[
+            AnalyticsSeriesPointResponse(
+                date=point.date,
+                downloads=point.downloads,
+            )
+            for point in report.series
+        ],
+        top_software=[
+            AnalyticsTopSoftwareResponse(
+                software_id=item.software_id,
+                name=item.name,
+                downloads=item.downloads,
+            )
+            for item in report.top_software
+        ],
+    )
 
 
 @router.post("/events", status_code=202)

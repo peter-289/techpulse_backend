@@ -1,6 +1,7 @@
 from .audit_event import *
 from .category import *
 from .chat_message import *
+from .download_event import *
 from .resource import *
 from .session import *
 from .security_alert import *

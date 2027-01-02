@@ -217,6 +217,7 @@ class _SoftwareRepo:
     def __init__(self, software: Software) -> None:
         self.software = software
         self.saves = 0
+        self.download_events: list[tuple[UUID, UUID | None]] = []
 
     async def get(self, software_id: UUID) -> Software | None:
         return self.software if self.software.id == software_id else None
@@ -224,6 +225,11 @@ class _SoftwareRepo:
     async def save(self, software: Software) -> Software:
         self.saves += 1
         return software
+
+    async def record_download_event(
+        self, *, software_id: UUID, version_id: UUID | None, occurred_at
+    ) -> None:
+        self.download_events.append((software_id, version_id))
 
     async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool:
         return False
