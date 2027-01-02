@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import BinaryIO
 from uuid import UUID
 
@@ -227,6 +228,7 @@ class DownloadService:
                 raise SoftwareNotFoundError(f"Software {software_id} not found.")
 
             software.increment_download_count()
+            recorded_version_id = version_id
             if version_id is not None:
                 try:
                     version = software.get_version(version_id)
@@ -234,8 +236,15 @@ class DownloadService:
                     version = None
                 if version is not None:
                     version.record_download()
+                else:
+                    recorded_version_id = None
 
             await self._uow.software_repo.save(software)
+            await self._uow.software_repo.record_download_event(
+                software_id=software_id,
+                version_id=recorded_version_id,
+                occurred_at=datetime.now(timezone.utc),
+            )
 
         logger.info("download_recorded software=%s version=%s", software_id, version_id)
 

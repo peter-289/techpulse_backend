@@ -32,6 +32,7 @@ class _FakeRepo:
     def __init__(self, software: Software | None) -> None:
         self.software = software
         self.saved: list[Software] = []
+        self.download_events: list[tuple[UUID, UUID | None, datetime]] = []
 
     async def get(self, software_id: UUID) -> Software | None:
         return self.software
@@ -39,6 +40,11 @@ class _FakeRepo:
     async def save(self, software: Software) -> Software:
         self.saved.append(software)
         return software
+
+    async def record_download_event(
+        self, *, software_id: UUID, version_id: UUID | None, occurred_at: datetime
+    ) -> None:
+        self.download_events.append((software_id, version_id, occurred_at))
 
     async def has_purchase(self, *, software_id: UUID, user_id: UUID) -> bool:
         return False

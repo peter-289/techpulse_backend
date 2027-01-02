@@ -381,6 +381,9 @@ GET /api/v1/admin/logs?lines=100
 ## Analytics
 
 ```bash
+GET /api/v1/analytics?days=30
+Authorization: Bearer <access_token>
+
 POST /api/v1/analytics/events
 Content-Type: application/json
 
@@ -388,8 +391,14 @@ Content-Type: application/json
   "event": "event_name",
   "properties": {}
 }
-GET /api/v1/analytics/events
 ```
+
+`GET /api/v1/analytics` requires authentication and accepts `days=7`, `days=30`
+(default), or `days=90`. The window is the last N UTC calendar days including
+today. Administrators see all non-deleted software; other users see only their
+own. Download counts and daily series come from download events recorded since
+tracking was enabled; `totals.all_time_downloads` comes from the existing
+software counters. `totals.downloads` equals the sum of `series[].downloads`.
 
 ## Support Chat
 

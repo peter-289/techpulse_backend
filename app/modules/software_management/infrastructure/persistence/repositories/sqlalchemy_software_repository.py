@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 import logging
 from datetime import datetime, timezone
 
@@ -25,6 +25,7 @@ from app.modules.software_management.infrastructure.persistence.mappers.software
     software_to_entity,
     software_to_model,
 )
+from app.infrastructure.database.models.download_event import DownloadEventModel
 from app.infrastructure.database.models.software import (
     SoftwareArtifactModel,
     SoftwareModel,
@@ -210,6 +211,33 @@ class SQLAlchemySoftwareRepository(ISoftwareRepository):
 
 
     # ─── Single item operations ───
+    async def record_download_event(
+        self,
+        *,
+        software_id: UUID,
+        version_id: UUID | None,
+        occurred_at: datetime,
+    ) -> None:
+        """Add one download event to the caller's open transaction.
+
+        The repository only stages and flushes; the surrounding UnitOfWork
+        commits or rolls back the event together with the counter increments.
+        """
+        event = DownloadEventModel(
+            id=str(uuid4()),
+            software_id=str(software_id),
+            version_id=str(version_id) if version_id is not None else None,
+            occurred_at=occurred_at,
+        )
+        try:
+            self.session.add(event)
+            await self.session.flush()
+        except SQLAlchemyError as exc:
+            logger.error("Error staging download event: %s", exc, exc_info=False)
+            raise RepositoryUnavailableError(
+                "Failed to stage download event."
+            ) from exc
+
     async def get(self, software_id: UUID) -> Software | None:
         """Get software by ID with all relationships loaded."""
 
